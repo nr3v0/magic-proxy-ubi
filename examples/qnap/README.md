@@ -58,8 +58,9 @@ frontends or backends at all. Copy in either:
 
 * **The bundled demo**, to confirm the deployment works first: copy `ubi10/conf.d/*.cfg`
   from this repo to `/share/Container/magic-proxy-ubi/conf.d/` on the NAS.
-* **Your own real config** — same layout this project itself uses locally in `prod/conf.d/`
-  (gitignored, never committed; see `CLAUDE.md`'s "Real config in `prod/`").
+* **Your own real config** — same layout this project itself uses, kept in a separate
+  private repo rather than this one (see `CLAUDE.md`'s "Real config lives in a separate
+  repo").
 
 ## 3. Import the Compose file
 

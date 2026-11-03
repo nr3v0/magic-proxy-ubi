@@ -1,7 +1,13 @@
 FROM registry.access.redhat.com/ubi10/ubi-minimal
 
+# Set by `make build`/`make release` from the repo-root VERSION file; defaults
+# to 0.0.0-dev for a manual `podman build` with no --build-arg, so a locally
+# built image is clearly distinguishable from a real release.
+ARG VERSION=0.0.0-dev
+
 LABEL name="magic-proxy-ubi" \
       vendor="Custom" \
+      version="${VERSION}" \
       summary="HAProxy 3.3 AWS-LC on UBI 10" \
       description="HAProxy AWS-LC package from HAProxyTech repo with Data Plane API on UBI 10"
 

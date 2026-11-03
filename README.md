@@ -33,9 +33,10 @@ All runtime configuration is driven by environment variables and mounted files, 
 7. [High Availability](#high-availability)  
 8. [Operational Notes](#operational-notes)  
 9. [Versions & Dependencies](#versions--dependencies)  
-10. [Continuous Integration](#continuous-integration)  
-11. [Troubleshooting](#troubleshooting)  
-12. [License](#license)  
+10. [Releasing a New Version](#releasing-a-new-version)  
+11. [Continuous Integration](#continuous-integration)  
+12. [Troubleshooting](#troubleshooting)  
+13. [License](#license)  
     - [Third‑Party Components](#third-party-components)  
 
 ---  
@@ -164,7 +165,7 @@ The image declares the following as `VOLUME`s (see `ubi10/Containerfile`). Each 
 
 | Path | Holds | Persist it if… |
 |------|-------|-----------------|
-| `/etc/haproxy/conf.d` | Frontend/backend config | You're running your own real config instead of the bundled demo (see `CLAUDE.md`'s "Real config in `prod/`" for this project's own pattern). Mounting here **replaces** the baked-in demo entirely. |
+| `/etc/haproxy/conf.d` | Frontend/backend config | You're running your own real config instead of the bundled demo (see `CLAUDE.md`'s "Real config lives in a separate repo" for this project's own pattern — a private sibling repo, [`magic-proxy-config`](https://github.com/therevoman/magic-proxy-config)). Mounting here **replaces** the baked-in demo entirely. |
 | `/etc/haproxy/acme` | ACME account key, per-domain certs, renewal state (`LE_CONFIG_HOME`) | **Always**, once `ACME_ENABLED=true` — otherwise every restart re-issues certs and you'll hit Let's Encrypt rate limits. |
 | `/etc/haproxy/certs` | PEM files the `fe_https`-style bind loads (`ssl_certs_dir`) | Always, in step with `/etc/haproxy/acme` — this is where `acme-deploy-dataplane.sh` actually writes the certs HAProxy serves. |
 | `/etc/haproxy/maps` | Live-editable HAProxy map files (`maps_dir`) | You manage maps via the Data Plane API and want edits to survive a restart. |
@@ -388,13 +389,45 @@ Beyond reproducibility, pinning `ACME_SH_REF` away from the floating `master` de
 
 ---  
 
+<a name="releasing-a-new-version"></a>
+## Releasing a New Version
+
+The image's own release version (distinct from the pinned HAProxy/Data Plane
+API/acme.sh component versions in [Versions & Dependencies](#versions--dependencies)
+above) is tracked in the repo-root `VERSION` file, a plain `x.y.z` with no `v`
+prefix in the file itself. `make build` always tags the image both `:latest`
+and `:v$(VERSION)` (the `v` prefix matches existing tags already on the
+registry, e.g. `v0.6.0`); `make release` additionally pushes both tags to
+`REGISTRY_IMAGE` (default `quay.openshift.works/nrevo/magic-proxy-ubi`).
+
+```bash
+# bump the version deliberately -- it's never derived automatically
+echo 0.8.0 > VERSION
+
+make release   # build, tag :latest and :v0.8.0, push both
+git tag v0.8.0 && git push --tags   # make release reminds you of this step
+```
+
+The point of the version tag: a bad release is a rollback, not a rebuild.
+Pull the previous `:vX.Y.Z` tag on whatever host runs the container instead
+of trying to reconstruct an old build from git history — `make release` never
+overwrites a prior version tag, only `:latest`.
+
+---  
+
 <a name="continuous-integration"></a>
 ## Continuous Integration
 
 Two layers of checks are provided:
 
-* **`Makefile`** — local targets: `make lint` (shell `sh -n` syntax check), `make build` (build the image), `make test` (build + boot a container and confirm it starts), `make clean`.
-* **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — on push/PR it runs the shell lint + ShellCheck, builds the image, validates the HAProxy config (`haproxy -c`), and smoke-tests that the container boots and the stats endpoint answers.
+* **`Makefile`** — local targets: `make lint` (shell `sh -n` syntax check plus the ACL-shadowing/auth-gap checker against the tracked demo config, see below), `make build` (build the image), `make test` (build + boot a container and confirm it starts), `make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d` (run the same checker against your real config, which lives in a separate private repo — see "Real config lives in a separate repo" in `CLAUDE.md`), `make clean`.
+* **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — on push/PR it runs the shell lint + ShellCheck, the conf.d routing/auth-gap checker (against the tracked demo config only — the real config lives in a separate repo and is never present in CI), builds the image, validates the HAProxy config (`haproxy -c`), and smoke-tests that the container boots and the stats endpoint answers.
+
+**`tools/check-conf-routing.py`** catches two bug classes `haproxy -c` cannot, because both are about meaning, not syntax: (1) ACL shadowing, where an earlier `use_backend ... if <acl>` rule's pattern is a prefix/substring/suffix of (or identical to) a later rule's pattern on the same subject, so the earlier rule silently steals the later one's traffic; and (2) a backend defining an `http_auth(...)` ACL that's never actually referenced by an `http-request auth/deny/tarpit` line, so the auth gate has no effect. Run it locally against the real config before pushing a routing or auth change (adjust the path if your `magic-proxy-config` checkout lives elsewhere):
+
+```bash
+make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d
+```
 
 ```bash
 make lint     # fast syntax check, no build

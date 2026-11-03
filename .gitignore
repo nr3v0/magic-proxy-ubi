@@ -4,8 +4,11 @@
 haproxy.cfg.pfsense
 
 # Real per-cluster/app frontend+backend fragments ported from the live pfSense
-# config — reveal internal domains/IPs, keep local. Never baked into the image;
-# mount prod/conf.d/ over /etc/haproxy/conf.d/ at runtime instead (see CLAUDE.md).
+# config -- reveal internal domains/IPs. No longer used day-to-day: real config
+# now lives in the separate, private magic-proxy-config repo (see CLAUDE.md's
+# "Real config lives in a separate repo"). Left as a defensive safety net in
+# case a local prod/ ever gets recreated (e.g. for quick local testing) --
+# nothing under it should ever be committed here either way.
 prod/
 
 # Local secrets / real ACME env files (keep only *.example in version control)
