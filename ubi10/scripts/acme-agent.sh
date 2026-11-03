@@ -217,10 +217,20 @@ cert_exists_for() {
     [ -s "$LE_CONFIG_HOME/$d/$d.cer" ] || [ -s "${LE_CONFIG_HOME}/${d}_ecc/${d}.cer" ]
 }
 
+# Logged here, before account registration below (not after), so "the
+# agent is up" is observable immediately -- independent of how long (or
+# whether) the network call just after this takes.
+ha_start_suffix=""
+[ "$HA_ENABLED" = "true" ] && ha_start_suffix=" node_id=$HA_NODE_ID"
+log "starting (CA=$ACME_CA, domains='$domains_list', interval=${RENEW_INTERVAL}s, ha_enabled=$HA_ENABLED${ha_start_suffix})"
+
 # Register an ACME account up front (idempotent; some CAs require an email).
+# timeout: this is a network call with no timeout of its own -- a CA that's
+# briefly unreachable (or, in a sandboxed/offline build/test environment,
+# never reachable at all) would otherwise hang the agent here indefinitely.
 if [ -n "$ACME_EMAIL" ]; then
-    "$ACME_SH" --register-account --server "$ACME_CA" -m "$ACME_EMAIL" || \
-        log "account registration returned non-zero (continuing)"
+    timeout 30 "$ACME_SH" --register-account --server "$ACME_CA" -m "$ACME_EMAIL" || \
+        log "account registration returned non-zero or timed out (continuing)"
 fi
 
 issue_or_renew() {
@@ -390,9 +400,6 @@ ha_run_cycle() {
 # Install signal handler for hot-reload of domain list.
 trap 'reload_domains_on_signal' USR1
 
-ha_start_suffix=""
-[ "$HA_ENABLED" = "true" ] && ha_start_suffix=" node_id=$HA_NODE_ID"
-log "starting (CA=$ACME_CA, domains='$domains_list', interval=${RENEW_INTERVAL}s, ha_enabled=$HA_ENABLED${ha_start_suffix})"
 # Perform an initial issuance/renewal (or, in HA mode, an initial role
 # check) right away.
 ha_run_cycle

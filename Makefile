@@ -42,6 +42,7 @@ test: build
 	@echo "Running test container..."
 	@printf 'test1.example.com\ntest2.example.com\n' > ubi10/test-dummy-domains.txt
 	@mkdir -p ubi10/test-acme-data
+	@chmod g+w ubi10/test-acme-data  # container always runs gid 0; mkdir's default perms aren't group-writable
 	@podman rm -f haproxy-test >/dev/null 2>&1 || true
 	@podman run -d --name haproxy-test \
 	  -v $$(pwd)/ubi10/test-dummy-domains.txt:/etc/haproxy/acme/domains.txt:ro,Z \
