@@ -80,6 +80,31 @@ contents of [`docker-compose.yml`](docker-compose.yml) (or upload the file), the
 Deploy. Container Station will show the container's health status once the built-in
 `HEALTHCHECK` (curls `:8404/stats`) starts passing.
 
+### Why this file, not a hand-typed `docker run`
+
+Use this Compose file (Container Station's Compose UI, or `docker compose up -d`
+over SSH) as the actual, permanent way you (re)create this container — not a
+one-time import followed by managing it with plain `docker run`/`docker stop`/
+`docker rm` from then on. Every mount and env var is declared once, in one
+place; a hand-typed `docker run` command has to be retyped correctly *every
+time* you recreate the container, and it's easy to silently drop a `-v` flag
+in the process — the container will still start, just serving the baked-in
+demo config (if `conf.d` wasn't mounted) or with `ACME_ENABLED` idling with
+"No domains configured" (if the domains file mount was missing), with no
+obvious error pointing at the cause.
+
+If you're currently running this via raw `docker run` and want to switch:
+
+```bash
+docker stop magic-proxy-ubi && docker rm magic-proxy-ubi
+# fill in your real values/paths in docker-compose.yml (see step 3 above), then:
+docker compose up -d
+```
+
+From then on, any change (a new backend, a rotated password, an added `HA_*`
+var) is: edit `docker-compose.yml`, `docker compose up -d` again — never a
+command to reconstruct from memory.
+
 ## 4. Verify
 
 From another machine on the LAN:

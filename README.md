@@ -22,6 +22,7 @@ All runtime configuration is driven by environment variables and mounted files, 
 4. [Configuration Reference](#configuration-reference)  
    - [General Settings](#general-settings)  
    - [ACME / Let’s Encrypt Settings](#acme--lets-encrypt-settings)  
+   - [High Availability Settings](#high-availability-settings-optional)  
    - [Data Plane API Settings](#data-plane-api-settings)  
 5. [Volume & Persistence Guidance](#volume--persistence-guidance)  
 6. [Usage Examples](#usage-examples)  
@@ -29,11 +30,12 @@ All runtime configuration is driven by environment variables and mounted files, 
    - [Using an env‑file and a domains file](#using-an-env-file-and-a-domains-file)  
    - [Updating domains at runtime](#updating-domains-at-runtime)  
    - [Running as a systemd service](#running-as-a-systemd-service)  
-7. [Operational Notes](#operational-notes)  
-8. [Versions & Dependencies](#versions--dependencies)  
-9. [Continuous Integration](#continuous-integration)  
-10. [Troubleshooting](#troubleshooting)  
-11. [License](#license)  
+7. [High Availability](#high-availability)  
+8. [Operational Notes](#operational-notes)  
+9. [Versions & Dependencies](#versions--dependencies)  
+10. [Continuous Integration](#continuous-integration)  
+11. [Troubleshooting](#troubleshooting)  
+12. [License](#license)  
     - [Third‑Party Components](#third-party-components)  
 
 ---  
@@ -130,6 +132,18 @@ Values marked **required** must be present for the respective feature to work; o
 
 > **Note**: `ACME_DOMAINS`/`ACME_DOMAINS_FILE` is a plain, manually‑maintained list — the agent never reads `haproxy.cfg`/`conf.d/`, so adding a route to your config doesn't automatically request it a cert, and removing one doesn't stop renewing it. If you're maintaining a real (non‑demo) `conf.d/`, `tools/check-acme-domains.py` cross‑checks your domains file against a TLS‑terminating frontend's ACLs and flags drift in either direction (`make check-acme-domains ACME_DOMAINS_FILE=path/to/domains.txt`).
 
+### High Availability Settings (optional)
+
+Only relevant when running two instances behind a floating VIP with active/passive cert sync — see [`examples/ha/README.md`](examples/ha/README.md) for the full setup guide and `CLAUDE.md` for the design rationale. Every var below is inert (and every existing ACME behavior above is unchanged) when `HA_ENABLED` is left at its default.
+
+| Variable | Required? | Default | Description |
+|----------|-----------|---------|-------------|
+| `HA_ENABLED` | **No** | `false` | Set to `true` to enable active/passive cert sync between two instances. |
+| `HA_NODE_ID` | **Yes** (if HA enabled) | – | This host's identity; must exactly match what this host's keepalived `notify_master` hook writes into `HA_LOCK_FILE` when active. |
+| `HA_LOCK_FILE` | **No** | `/etc/haproxy/ha-sync/active-node` | Shared-mount file naming the currently-active node. |
+| `HA_CERT_SYNC_DIR` | **No** | `/etc/haproxy/ha-sync/certs` | Shared-mount directory holding the canonical synced certs. |
+| `HA_POLL_INTERVAL` | **No** | `60` | Seconds between role/sync checks when HA is enabled — independent of `ACME_RENEW_INTERVAL`, which still paces how often the *active* host actually attempts `--issue`/`--cron`. |
+
 ### Data Plane API Settings
 
 The Data Plane API is configured via `/etc/haproxy/dataplaneapi.yaml` (mounted into the image). You normally do **not** need to change this file unless you want to alter the API port, authentication method, or storage paths. The relevant keys are:
@@ -157,6 +171,7 @@ The image declares the following as `VOLUME`s (see `ubi10/Containerfile`). Each 
 | `/etc/haproxy/backups` | The Data Plane API's last 5 config backups (`backups_dir`) | You want that backup history to survive a restart; not required for correct operation. |
 | `/etc/haproxy/spoe` | SPOE agent config (`spoe_dir`) | You use SPOE and manage its config via the Data Plane API. |
 | `/etc/haproxy/dataplane-storage` | Misc Data Plane API storage (`dataplane_storage_dir`) | Generally worth persisting alongside the others. |
+| `/etc/haproxy/ha-sync` | Lock file + canonical synced certs, only used when `HA_ENABLED=true` (`HA_LOCK_FILE`/`HA_CERT_SYNC_DIR`) | Only if you're running two instances behind a floating VIP — see [`examples/ha/README.md`](examples/ha/README.md). Unlike every other row here, this one is meant to be a *shared* mount across both hosts (e.g. NFS from a NAS), not just persisted locally. |
 
 For most real deployments, mount at least `/etc/haproxy/acme` and `/etc/haproxy/certs`; add the rest if you're actively managing maps/backups/SPOE through the Data Plane API.
 
@@ -325,6 +340,15 @@ sudo systemctl start magic-proxy.service
 
 ---  
 
+<a name="high-availability"></a>
+## High Availability
+
+Running two instances behind a floating VIP, with **identical certificates on both hosts** at all times, is supported via `HA_ENABLED` (see the [High Availability Settings](#high-availability-settings-optional) table above) plus a separate keepalived process/container managing the VIP — keepalived is deliberately never bundled into this image (it needs `CAP_NET_ADMIN`/`CAP_NET_RAW`, which would undermine the whole minimal-privilege design here). Only the currently-active host issues/renews certs; the passive host syncs them from a shared mount instead of issuing its own.
+
+See [`examples/ha/README.md`](examples/ha/README.md) for the full setup guide (prerequisites, per-platform keepalived install steps, verifying failover) and `CLAUDE.md`'s HA notes for the design rationale and accepted tradeoffs.
+
+---  
+
 <a name="operational-notes"></a>
 ## Operational Notes
 
@@ -332,7 +356,7 @@ sudo systemctl start magic-proxy.service
 * **Logging** – All significant actions are logged to `stdout`/`stderr` and can be inspected with `podman logs -f <container>`. Look for prefixes `[acme-agent]` and `[acme-deploy]`.  
 * **Health checks** – The image ships with a built-in `HEALTHCHECK` that curls the unauthenticated HAProxy stats endpoint (`http://127.0.0.1:8404/stats`); `podman ps` / `docker ps` will show `healthy` once HAProxy is serving. Point any external monitor at the same endpoint. To additionally verify TLS, open an SSL connection to `:443` and check the served certificate (`openssl s_client -servername <domain>`).  
 * **Default user** – The container runs as uid **1001** / gid **0** by default (non-root). It also works under any UID you assign (e.g. `podman run --user`); all writable paths are group-0 / `g=u`.  
-* **Scaling** – Because the agent stores its state in a shared volume, multiple replicas can safely run **as long as they share the same `/etc/haproxy/acme` and `/etc/haproxy/certs` volumes** (the certs a replica serves come from `/etc/haproxy/certs`, not directly from the ACME state). However, only one instance should perform the ACME issuance/renewal at a time to avoid race conditions; the current design uses file‑based locking inside `acme.sh` (it creates a lockfile in `$LE_WORKING_DIR`) which makes concurrent instances safe.  
+* **Scaling** – Because the agent stores its state in a shared volume, multiple replicas can safely run **as long as they share the same `/etc/haproxy/acme` and `/etc/haproxy/certs` volumes** (the certs a replica serves come from `/etc/haproxy/certs`, not directly from the ACME state). However, only one instance should perform the ACME issuance/renewal at a time to avoid race conditions; the current design uses file‑based locking inside `acme.sh` (it creates a lockfile in `$LE_WORKING_DIR`) which makes concurrent instances safe. This assumes genuinely shared storage (e.g. co-located replicas on one cluster with a common backend) — for two *separate hosts* with no such shared `LE_CONFIG_HOME`, see [High Availability](#high-availability) instead, which keeps each host's ACME state independent and syncs only the final certs.  
 * **Updating base images** – To pick up security patches, simply rebuild the image (`podman build …`) and redeploy. The application‑specific configuration (config files, volumes) remains unchanged.  
 
 ---  

@@ -13,6 +13,18 @@
 # instead -- use that only where a service genuinely needs one cert to
 # cover several names; everything else stays isolated.
 #
+# Optional HA mode (HA_ENABLED=true): when running two instances behind a
+# floating VIP (keepalived, managed entirely outside this container -- see
+# examples/ha/), only the currently-active instance (per a lock file a
+# keepalived notify hook manages on a shared mount) issues/renews certs; it
+# publishes each result to that same shared mount. The passive instance
+# never issues -- it syncs published certs into its own local Data Plane
+# API storage instead. Each host keeps its own independent acme.sh account/
+# state; only the final signed certs are shared. See ha_role()/
+# ha_run_cycle() below, and CLAUDE.md's HA section for the full design
+# rationale (including the accepted tradeoff: failover triggers a fresh
+# reissue on the newly-active host rather than a seamless continuation).
+#
 # Runs as a long‑lived background daemon launched by the container entrypoint
 # when ACME_ENABLED=true. It never exits on transient failure so the container
 # stays up; errors are logged and retried on the next cycle.
@@ -31,6 +43,8 @@
 #   * API credentials and email are read from environment variables
 #     (they can be sourced via `podman run --env-file ...`).
 #   * Optional: ACME_CA, ACME_EMAIL, ACME_RENEW_INTERVAL, ACME_EXTRA_ARGS.
+#   * Optional HA: HA_ENABLED, HA_NODE_ID, HA_LOCK_FILE, HA_CERT_SYNC_DIR,
+#     HA_POLL_INTERVAL (see ha_role()/ha_run_cycle() below).
 #
 # Required runtime env (if not using ACME_DOMAINS_FILE):
 #   ACME_DOMAINS            e.g. "example.com *.example.com"
@@ -42,11 +56,29 @@
 #   ACME_RENEW_INTERVAL     seconds between renewal checks (default: 43200)
 #   ACME_EXTRA_ARGS         extra flags passed verbatim to `acme.sh --issue`
 #   DATAPLANE_URL/USER/PASS consumed by acme-deploy-dataplane.sh
+# Optional HA (both hosts need real Porkbun creds regardless of role, since
+# either can be promoted at any time):
+#   HA_ENABLED              "true" to enable; default false (everything
+#                            below is a no-op / unused when disabled)
+#   HA_NODE_ID               this host's identity; must exactly match what
+#                            this host's keepalived notify_master hook
+#                            writes into HA_LOCK_FILE when active
+#   HA_LOCK_FILE             shared-mount file naming the current active
+#                            node (default /etc/haproxy/ha-sync/active-node)
+#   HA_CERT_SYNC_DIR         shared-mount dir holding canonical synced PEMs
+#                            (default /etc/haproxy/ha-sync/certs)
+#   HA_POLL_INTERVAL         seconds between role/sync checks when HA is
+#                            enabled (default 60) -- independent of
+#                            ACME_RENEW_INTERVAL, which still paces how
+#                            often the active host actually attempts
+#                            --issue/--cron
 set -euf
 
 ACME_SH="/usr/local/share/acme.sh/acme.sh"
 : "${LE_CONFIG_HOME:=/etc/haproxy/acme}"
 export LE_CONFIG_HOME
+
+. /usr/local/bin/acme-dataplane-lib.sh
 
 ACME_CA="${ACME_CA:-letsencrypt}"
 ACME_DOMAINS="${ACME_DOMAINS:-}"
@@ -55,7 +87,23 @@ ACME_EMAIL="${ACME_EMAIL:-}"
 RENEW_INTERVAL="${ACME_RENEW_INTERVAL:-43200}"
 DEPLOY_HOOK="/usr/local/bin/acme-deploy-dataplane.sh"
 
+HA_ENABLED="${HA_ENABLED:-false}"
+HA_NODE_ID="${HA_NODE_ID:-}"
+HA_LOCK_FILE="${HA_LOCK_FILE:-/etc/haproxy/ha-sync/active-node}"
+HA_CERT_SYNC_DIR="${HA_CERT_SYNC_DIR:-/etc/haproxy/ha-sync/certs}"
+HA_POLL_INTERVAL="${HA_POLL_INTERVAL:-60}"
+# Internal, not configurable: survive a NAS blip without flapping role, and
+# remember what we last synced so we don't re-push unchanged certs forever.
+HA_ROLE_CACHE_FILE="${LE_CONFIG_HOME}/.ha_last_role"
+HA_SYNC_STATE_DIR="${LE_CONFIG_HOME}/ha-sync-state"
+[ "$HA_ENABLED" = "true" ] && mkdir -p "$HA_SYNC_STATE_DIR" 2>/dev/null || true
+
 log() { echo "[acme-agent] $*"; }
+
+if [ "$HA_ENABLED" = "true" ] && [ -z "$HA_NODE_ID" ]; then
+    log "ERROR: HA_ENABLED=true but HA_NODE_ID is not set. Idling." >&2
+    while true; do sleep 3600; done
+fi
 
 # ----------------------------------------------------------------------
 # Helper: load domain list from either ACME_DOMAINS_FILE (one entry per
@@ -95,11 +143,13 @@ load_domains() {
 
 # ----------------------------------------------------------------------
 # Handler for SIGUSR1: reload domain list from config/env and rebuild args.
+# A no-op on a passive HA host beyond updating domains_list -- the passive
+# path (ha_sync_from_shared) never consults it.
 # ----------------------------------------------------------------------
 reload_domains_on_signal() {
     local new_list
     new_list=$(load_domains)
-    if [ -z "$new_list" ]; then
+    if [ -z "$new_list" ] && [ "$HA_ENABLED" != "true" ]; then
         log "No domains configured after reload – idling."
         idle_forever
     fi
@@ -108,7 +158,11 @@ reload_domains_on_signal() {
 }
 
 # ----------------------------------------------------------------------
-# Simple idle loop used when there are no domains to manage.
+# Simple idle loop used when there are no domains to manage and HA is not
+# enabled. Never called at all when HA_ENABLED=true, even with an empty
+# domains list -- a passive host still needs to keep polling role/syncing
+# certs, and an active host with nothing configured just has nothing to
+# issue (harmless), not a reason to stop the loop entirely.
 # ----------------------------------------------------------------------
 idle_forever() {
     # Keep the daemon alive but inert so the container stays healthy.
@@ -122,15 +176,24 @@ idle_forever() {
 # Determine initial domain list.
 domains_list=$(load_domains)
 if [ -z "$domains_list" ]; then
-    log "No domains configured (ACME_DOMAINS or ACME_DOMAINS_FILE). Idling."
-    idle_forever
+    if [ "$HA_ENABLED" = "true" ]; then
+        log "No domains configured, but HA_ENABLED=true -- continuing (nothing to actively issue if/when promoted; still polling role and syncing)."
+    else
+        log "No domains configured (ACME_DOMAINS or ACME_DOMAINS_FILE). Idling."
+        idle_forever
+    fi
 fi
 
 if [ -z "${PORKBUN_API_KEY:-}" ] || [ -z "${PORKBUN_SECRET_API_KEY:-}" ]; then
-    log "ERROR: PORKBUN_API_KEY / PORKBUN_SECRET_API_KEY are not set. Idling." >&2
-    idle_forever
+    if [ "$HA_ENABLED" = "true" ]; then
+        log "WARNING: PORKBUN_API_KEY / PORKBUN_SECRET_API_KEY are not set -- this host can sync as passive but cannot issue if promoted to active." >&2
+    else
+        log "ERROR: PORKBUN_API_KEY / PORKBUN_SECRET_API_KEY are not set. Idling." >&2
+        idle_forever
+    fi
 fi
-export PORKBUN_API_KEY PORKBUN_SECRET_API_KEY
+export PORKBUN_API_KEY="${PORKBUN_API_KEY:-}"
+export PORKBUN_SECRET_API_KEY="${PORKBUN_SECRET_API_KEY:-}"
 
 # One certificate per domains-file *line* (usually one domain, so one
 # certificate per domain) -- each is issued/tracked independently by
@@ -187,12 +250,152 @@ issue_or_renew() {
     "$ACME_SH" --cron || log "renewal cycle returned non-zero (will retry)"
 }
 
+# ----------------------------------------------------------------------
+# HA: role check, flap-back guard, and the active/passive cycle bodies.
+# All inert (see ha_run_cycle) when HA_ENABLED=false.
+# ----------------------------------------------------------------------
+
+# Prints "active <owner>" or "passive <owner>" on stdout -- deliberately a
+# single space-separated line rather than a side-effect variable, because
+# this is always invoked as `x=$(ha_role)` and command substitution runs in
+# a subshell: any variable this function set internally would vanish with
+# that subshell and never reach the caller.
+ha_role() {
+    local owner=""
+    if [ -r "$HA_LOCK_FILE" ]; then
+        owner=$(cat "$HA_LOCK_FILE" 2>/dev/null || echo "")
+    fi
+    if [ -n "$owner" ]; then
+        # Cache the last-seen owner (a plain file write, unaffected by the
+        # subshell issue above) so a transient unreadable/empty lock file
+        # next cycle doesn't flap us to a wrong guess.
+        printf '%s' "$owner" > "${HA_ROLE_CACHE_FILE}.tmp" 2>/dev/null \
+            && mv -f "${HA_ROLE_CACHE_FILE}.tmp" "$HA_ROLE_CACHE_FILE" 2>/dev/null || true
+    else
+        [ -r "$HA_ROLE_CACHE_FILE" ] && owner=$(cat "$HA_ROLE_CACHE_FILE" 2>/dev/null || echo "")
+    fi
+    if [ -n "$owner" ] && [ "$owner" = "$HA_NODE_ID" ]; then
+        printf 'active %s' "$owner"
+    else
+        # Ambiguous (no lock file ever seen) or owned by the other host --
+        # fail safe to passive. A missed renewal is recoverable; a
+        # duplicate issuance from both hosts at once is the failure mode
+        # this whole feature exists to avoid.
+        printf 'passive %s' "${owner:-unknown}"
+    fi
+}
+
+# Compares each domain's local cert against the shared canonical copy and
+# forces a fresh reissue if the local one is older -- the flap-back case:
+# this host was active before, went passive, and is now active again, but
+# its OWN last-issued cert predates whatever the other host issued in the
+# meantime. Sets HA_FORCED_REISSUE=1 if it removed anything, so the caller
+# can skip the normal RENEW_INTERVAL pacing and issue right away instead of
+# potentially waiting hours to fix it.
+ha_reissue_if_stale() {
+    local group main_domain shared_pem local_cer shared_end local_end shared_epoch local_epoch
+    HA_FORCED_REISSUE=0
+    for group in $domains_list; do
+        main_domain="${group%%,*}"
+        shared_pem="${HA_CERT_SYNC_DIR}/${main_domain}.pem"
+        [ -s "$shared_pem" ] || continue
+
+        local_cer=""
+        [ -s "${LE_CONFIG_HOME}/${main_domain}/${main_domain}.cer" ] && \
+            local_cer="${LE_CONFIG_HOME}/${main_domain}/${main_domain}.cer"
+        [ -z "$local_cer" ] && [ -s "${LE_CONFIG_HOME}/${main_domain}_ecc/${main_domain}.cer" ] && \
+            local_cer="${LE_CONFIG_HOME}/${main_domain}_ecc/${main_domain}.cer"
+        # No local cert at all yet -- issue_or_renew()/cert_exists_for()
+        # already handle "never issued", nothing to compare here.
+        [ -n "$local_cer" ] || continue
+
+        shared_end=$(openssl x509 -enddate -noout -in "$shared_pem" 2>/dev/null | cut -d= -f2) || continue
+        local_end=$(openssl x509 -enddate -noout -in "$local_cer" 2>/dev/null | cut -d= -f2) || continue
+        [ -n "$shared_end" ] && [ -n "$local_end" ] || continue
+
+        shared_epoch=$(date -d "$shared_end" +%s 2>/dev/null) || continue
+        local_epoch=$(date -d "$local_end" +%s 2>/dev/null) || continue
+
+        if [ "$local_epoch" -lt "$shared_epoch" ]; then
+            log "HA: local cert for $main_domain is older than the shared canonical copy (flap-back?) -- forcing reissue"
+            rm -rf "${LE_CONFIG_HOME:?}/${main_domain}" "${LE_CONFIG_HOME:?}/${main_domain}_ecc"
+            HA_FORCED_REISSUE=1
+        fi
+    done
+}
+
+# Passive side: pull any cert from the shared mount that we don't already
+# have locally (by content, via checksum -- not mtime, since that's being
+# compared across two hosts/a NAS and clock skew makes it unreliable) and
+# push it into our own local Data Plane API storage. Never calls acme.sh at
+# all -- this host issues nothing while passive.
+ha_sync_from_shared() {
+    local shared_pem cert_name state_file new_sum old_sum
+    if [ ! -d "$HA_CERT_SYNC_DIR" ]; then
+        log "HA passive: $HA_CERT_SYNC_DIR unavailable (NAS down?) -- skipping this cycle"
+        return 0
+    fi
+    # `set -f` (noglob) is active for the whole script -- see the top of
+    # this file, it's what keeps a wildcard domain like *.example.com from
+    # glob-expanding when building -d arguments -- but this loop needs real
+    # pathname expansion to enumerate *.pem files, so re-enable it locally.
+    set +f
+    for shared_pem in "$HA_CERT_SYNC_DIR"/*.pem; do
+        [ -e "$shared_pem" ] || continue
+        cert_name=$(basename "$shared_pem")
+        state_file="${HA_SYNC_STATE_DIR}/${cert_name}.sha256"
+        new_sum=$(sha256sum "$shared_pem" 2>/dev/null | awk '{print $1}') || continue
+        [ -n "$new_sum" ] || continue
+        old_sum=""
+        [ -r "$state_file" ] && old_sum=$(cat "$state_file" 2>/dev/null || echo "")
+        [ "$new_sum" = "$old_sum" ] && continue
+        if dataplane_push_pem "$cert_name" "$shared_pem"; then
+            printf '%s' "$new_sum" > "${state_file}.tmp" 2>/dev/null \
+                && mv -f "${state_file}.tmp" "$state_file" 2>/dev/null || true
+        else
+            log "HA passive: push of $cert_name failed; will retry next cycle"
+        fi
+    done
+    set -f
+}
+
+# The single entry point the main loop and the initial run both call.
+# HA_ENABLED=false: identical to calling issue_or_renew() directly, every
+# tick -- today's exact behavior, unchanged.
+last_issue_epoch=0
+ha_run_cycle() {
+    if [ "$HA_ENABLED" != "true" ]; then
+        issue_or_renew
+        return 0
+    fi
+
+    local ha_status role owner now
+    ha_status=$(ha_role)
+    role="${ha_status%% *}"
+    owner="${ha_status#* }"
+
+    if [ "$role" = "active" ]; then
+        ha_reissue_if_stale
+        now=$(date +%s)
+        if [ "$HA_FORCED_REISSUE" = "1" ] || [ $((now - last_issue_epoch)) -ge "$RENEW_INTERVAL" ]; then
+            issue_or_renew
+            last_issue_epoch="$now"
+        fi
+    else
+        log "HA passive (active node: $owner) -- syncing from shared mount"
+        ha_sync_from_shared
+    fi
+}
+
 # Install signal handler for hot-reload of domain list.
 trap 'reload_domains_on_signal' USR1
 
-log "starting (CA=$ACME_CA, domains='$domains_list', interval=${RENEW_INTERVAL}s)"
-# Perform an initial issuance/renewal right away.
-issue_or_renew
+ha_start_suffix=""
+[ "$HA_ENABLED" = "true" ] && ha_start_suffix=" node_id=$HA_NODE_ID"
+log "starting (CA=$ACME_CA, domains='$domains_list', interval=${RENEW_INTERVAL}s, ha_enabled=$HA_ENABLED${ha_start_suffix})"
+# Perform an initial issuance/renewal (or, in HA mode, an initial role
+# check) right away.
+ha_run_cycle
 
 # Initialise the last modification time for the domain file (if used).
 if [ -n "$ACME_DOMAINS_FILE" ] && [ -r "$ACME_DOMAINS_FILE" ]; then
@@ -203,14 +406,18 @@ fi
 
 # ----------------------------------------------------------------------
 # Main loop:
-#   * Sleep for the renewal interval.
+#   * Sleep for the renewal interval (or the shorter HA_POLL_INTERVAL, when
+#     HA is enabled, so role changes and passive sync happen promptly).
 #   * If a domain file is configured, check its modification time.
 #   * If the file changed, reload the list and rebuild the -d arguments.
-#   * Then perform the renewal/issuance check.
-#   * SIGUSR1 can also trigger a reload at any time.
+#   * Then run one HA-aware cycle (or a plain renewal check, HA disabled).
+#   * SIGUSR1 can also trigger a domain-list reload at any time.
 # ----------------------------------------------------------------------
+loop_interval="$RENEW_INTERVAL"
+[ "$HA_ENABLED" = "true" ] && loop_interval="$HA_POLL_INTERVAL"
+
 while true; do
-    sleep "$RENEW_INTERVAL"
+    sleep "$loop_interval"
 
     # If we are using a domain file, poll its modification time.
     if [ -n "$ACME_DOMAINS_FILE" ] && [ -r "$ACME_DOMAINS_FILE" ]; then
@@ -218,7 +425,7 @@ while true; do
         if [ "$current_mtime" -ne "$last_mtime" ]; then
             # File changed – reload the list.
             domains_list=$(load_domains)
-            if [ -z "$domains_list" ]; then
+            if [ -z "$domains_list" ] && [ "$HA_ENABLED" != "true" ]; then
                 log "Domain file now empty – idling until domains are added."
                 idle_forever
             fi
@@ -227,6 +434,6 @@ while true; do
         fi
     fi
 
-    # Perform the renewal/issuance check.
-    issue_or_renew
+    # Perform the renewal/issuance (or HA role/sync) check.
+    ha_run_cycle
 done
