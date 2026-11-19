@@ -129,7 +129,11 @@ RUN set -eux; \
         /etc/haproxy/haproxy.cfg \
         /etc/haproxy/dataplaneapi.yaml; \
     chmod 0755 /usr/local/bin/*.sh; \
-    chmod 0644 /etc/haproxy/haproxy.cfg; \
+    # Group-writable (unlike the other static files below) because the
+    # entrypoint rewrites this file in place at every container start to
+    # expand DATAPLANE_USER/DATAPLANE_PASS into the dataplaneapi userlist --
+    # see container-entrypoint-dataplane.sh and the comment in haproxy.cfg.
+    chmod 0664 /etc/haproxy/haproxy.cfg; \
     chmod 0640 /etc/haproxy/dataplaneapi.yaml; \
     find /etc/haproxy/conf.d /etc/haproxy/acme -type f -exec chmod 0644 {} \;
 

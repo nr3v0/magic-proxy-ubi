@@ -60,6 +60,36 @@ if [ ! -r "$MAIN_CFG" ]; then
     exit 1
 fi
 
+# Expand ${DATAPLANE_USER}/${DATAPLANE_PASS} into the dataplaneapi userlist
+# line, in place, before either consumer reads the file. HAProxy's own
+# config parser expands ${VAR} natively (haproxy -c below would still pass
+# without this step), but the Data Plane API does its own separate,
+# independent parse of this same file for its userlist/auth check -- and
+# does NOT expand ${VAR}. Without this, the API validates logins against
+# the literal string "${DATAPLANE_PASS}" instead of its real value, which
+# silently 401s every ACME cert deploy (acme-deploy-dataplane.sh
+# authenticates here) for any deployment that sets a real DATAPLANE_PASS --
+# confirmed live 2026-11-19. Matches the known fixed-format userlist line by
+# pattern, not by searching for the secret's own content, so arbitrary
+# characters in DATAPLANE_USER/DATAPLANE_PASS never need shell/regex
+# escaping. Only runs if the file is actually writable (it is by default --
+# see the Containerfile -- but a read-only override shouldn't hard-fail
+# startup over this).
+if [ -w "$MAIN_CFG" ]; then
+    tmp_cfg="$(mktemp)"
+    awk -v user="${DATAPLANE_USER:-admin}" -v pass="${DATAPLANE_PASS:-change-me}" '
+        /^    user \$\{DATAPLANE_USER\} insecure-password \$\{DATAPLANE_PASS\}$/ {
+            print "    user " user " insecure-password " pass
+            next
+        }
+        { print }
+    ' "$MAIN_CFG" > "$tmp_cfg"
+    cat "$tmp_cfg" > "$MAIN_CFG"
+    rm -f "$tmp_cfg"
+else
+    echo "WARNING: $MAIN_CFG is not writable -- cannot expand DATAPLANE_USER/DATAPLANE_PASS into the dataplaneapi userlist; the Data Plane API will see whatever literal text is already in the file" >&2
+fi
+
 # Validate the resolved config, then launch supervised in master-worker mode.
 haproxy -c "$@"
 /usr/sbin/haproxy -W -db -p "$PIDFILE" -S "$HAPROXY_SOCKET" "$@" &
