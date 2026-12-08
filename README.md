@@ -413,6 +413,14 @@ Pull the previous `:vX.Y.Z` tag on whatever host runs the container instead
 of trying to reconstruct an old build from git history — `make release` never
 overwrites a prior version tag, only `:latest`.
 
+To roll the running container onto a new `:latest` (or back to an older
+image), `make nas-update-image [NAS_IMAGE=<image-id>]` streams the private
+`magic-proxy-config` repo's `scripts/nas-update-image.sh` to the host over
+ssh. Set `NAS_HOST` (the host's ssh alias) in a gitignored `nas.env` — copy
+`nas.env.example`. Because this proxy may also front the registry it pulls
+from, the script checks the host already has the registry's exact `:latest`
+digest before it stops anything.
+
 ---  
 
 <a name="continuous-integration"></a>
