@@ -12,11 +12,13 @@ package.
 
 ## Current state (2026-12-08)
 
-- `main` at the merge of PR #3. Released v0.8.2 (`:v0.8.2` and `:latest`,
+- `main` at the merge of PR #5. Released v0.8.3 (`:v0.8.3` and `:latest`,
   same digest) to `quay.openshift.works/nrevo/magic-proxy-ubi`; git tags
-  `v0.7.0`–`v0.8.2` pushed. The production host runs v0.8.2.
-- Merged this session: HA cert-sync (PR #2, `HA_ENABLED`, off by default)
-  and `make nas-update-image` + `make help` (PR #3).
+  `v0.7.0`–`v0.8.3` pushed. The production host runs v0.8.3, deployed
+  with `make nas-update-image` (its first full stop/run, healthy in 11s).
+- Merged this session: HA cert-sync (PR #2, `HA_ENABLED`, off by default),
+  `make nas-update-image` + `make help` (PR #3), this file (PR #4), and
+  the v0.8.3 release (PR #5, a rebuild with no source changes).
 
 ## In progress
 
@@ -29,7 +31,7 @@ Nothing.
 ## Vulnerability scan
 
 v0.8.2 (checked 2026-12-08 via the registry's scanner): 131 packages, 0
-known vulnerabilities. `haproxy-awslc` and `awslc-libs` come from the
+known vulnerabilities. v0.8.3 not checked yet. `haproxy-awslc` and `awslc-libs` come from the
 HAProxy Technologies repo, which the scanner most likely has no advisory
 data for, so "0" there means "not covered", not "verified clean".
 
