@@ -52,7 +52,7 @@ vrrp_instance VI_MAGIC_PROXY {
     }
 
     virtual_ipaddress {
-        192.168.20.2/24
+        192.0.2.10/24
     }
 
     track_script {

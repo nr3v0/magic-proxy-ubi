@@ -63,7 +63,7 @@ been sitting uncommitted since September. It was never wired up because
 floating a VRRP VIP on the host's real interface while the container
 independently holds the same IP via macvlan reproduces the exact
 duplicate-IP/ARP conflict that caused a real outage this session (a
-decommissioned pfSense box still holding `192.168.20.2`). Months of code
+decommissioned pfSense box still holding the proxy's IP). Months of code
 exist for a feature whose core networking model doesn't actually work yet.
 
 **Proposed solution:** pick one of these before investing more in the HA
@@ -163,7 +163,7 @@ replaces several hand-typed `ssh`/`cat`/`sha256sum` invocations with one
 command, and is self-documenting for whoever runs this next.
 
 *The manual steps themselves are now at least written down* — see
-`prod/qnas-deploy.md` (gitignored, real topology) for the actual
+the gitignored deploy-notes file (real topology, not in this repo) for the actual
 pull/stop/rm/run sequence used today. That's documentation, not the fix.
 
 ### 7. Circular registry dependency + credential fragility
@@ -183,9 +183,9 @@ image (`podman save` to the NAS, or a secondary low-dependency
 registry/mirror) specifically for recovery when quay-through-the-proxy
 isn't reachable.
 
-*Partially documented now* — `prod/qnas-deploy.md` (gitignored) records
+*Partially documented now* — the gitignored deploy-notes file records
 which account logs in and how (the manual `admin` login used for real
-deploys vs. the `qnas-claude` automation account, each with its own
+deploys vs. a separate automation account, each with its own
 `~/.docker/config.json`) so this doesn't have to be rediscovered live again.
 The actual recovery-path fix (a cached fallback image) is still open.
 

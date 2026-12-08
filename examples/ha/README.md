@@ -7,7 +7,8 @@ rationale; this doc is the concrete "how do I actually set this up" guide.
 
 ## Architecture at a glance
 
-- **keepalived manages the VIP** (`192.168.20.2` in the examples here) —
+- **keepalived manages the VIP** (`192.0.2.10` in the examples here, a
+  documentation-only address -- substitute your own) —
   running as its own process/container on each host, entirely separate
   from `magic-proxy-ubi`. It needs `CAP_NET_ADMIN`/`CAP_NET_RAW` to move
   the VIP and send VRRP packets, which would undermine this image's
@@ -108,7 +109,7 @@ podman/docker logs magic-proxy 2>&1 | grep -i "issuing certificate"
 podman/docker logs magic-proxy 2>&1 | grep -i "HA passive"
 
 # Confirm the VIP is actually reachable and answering:
-curl -sk https://192.168.20.2/ -o /dev/null -w '%{http_code}\n'
+curl -sk https://192.0.2.10/ -o /dev/null -w '%{http_code}\n'
 ```
 
 To test failover: stop the currently-active host's `magic-proxy-ubi`
