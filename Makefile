@@ -1,4 +1,16 @@
-.PHONY: build lint test clean check-acme-domains check-routing release
+.PHONY: help build lint test clean check-acme-domains check-routing release nas-update-image
+.DEFAULT_GOAL := build
+
+help:
+	@echo "Targets:"
+	@echo "  build               build the image, tagged :latest and :v\$$(VERSION)"
+	@echo "  lint                shell syntax check + routing linter on the demo conf.d"
+	@echo "  test                build, boot a throwaway container, confirm it starts"
+	@echo "  clean               remove test artefacts"
+	@echo "  check-acme-domains  ACME domains file vs. TLS frontend ACL drift (ACME_DOMAINS_FILE=)"
+	@echo "  check-routing       ACL shadowing / auth-gap linter (CONF_DIR=)"
+	@echo "  release             build and push :v\$$(VERSION) and :latest to REGISTRY_IMAGE"
+	@echo "  nas-update-image    recreate the NAS container on the registry :latest (NAS_IMAGE= to roll back)"
 
 # x.y.z release version, bumped by hand in the VERSION file when you cut a
 # release -- not derived from git tags/commits, to keep this a deliberate,
@@ -108,3 +120,20 @@ release: build
 	podman push $(REGISTRY_IMAGE):latest
 	@echo "Released $(REGISTRY_IMAGE):v$(VERSION) (and :latest)."
 	@echo "Don't forget: git tag v$(VERSION) && git push --tags"
+
+# Recreate the live NAS container on the registry's :latest. The procedure
+# itself (real IP/MAC/network/paths) lives in the private magic-proxy-config
+# repo as scripts/nas-update-image.sh and is streamed to the NAS over ssh.
+# The registry digest is read here first and passed along: magic-proxy also
+# fronts the registry, so the script refuses to stop the container unless
+# the NAS already holds exactly that image. NAS_HOST (the NAS's ssh alias)
+# comes from the gitignored nas.env -- copy nas.env.example.
+#   make nas-update-image                       # update to :latest
+#   make nas-update-image NAS_IMAGE=sha256:...  # roll back to a previous image
+-include nas.env
+CONFIG_REPO ?= ../magic-proxy-config
+nas-update-image:
+	@test -n "$(NAS_HOST)" || { echo "NAS_HOST not set: cp nas.env.example nas.env and fill it in"; exit 2; }
+	@digest=$$(skopeo inspect --format '{{.Digest}}' docker://$(REGISTRY_IMAGE):latest) || exit 1; \
+	echo "registry $(REGISTRY_IMAGE):latest = $$digest"; \
+	ssh $(NAS_HOST) "EXPECTED_DIGEST=$$digest IMAGE=$(NAS_IMAGE) sh -s" < $(CONFIG_REPO)/scripts/nas-update-image.sh
