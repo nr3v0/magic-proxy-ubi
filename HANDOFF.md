@@ -24,8 +24,14 @@ Nothing in this repo.
 
 ## Waiting on owner
 
-- Vulnerability scan of v0.8.2 not yet checked: Quay's scan API needs a
-  token, and no local scanner is installed.
+Nothing.
+
+## Vulnerability scan
+
+v0.8.2 (checked 2026-12-08 via the registry's scanner): 131 packages, 0
+known vulnerabilities. `haproxy-awslc` and `awslc-libs` come from the
+HAProxy Technologies repo, which the scanner most likely has no advisory
+data for, so "0" there means "not covered", not "verified clean".
 
 ## Reminders
 
