@@ -30,8 +30,8 @@ Nothing.
 
 ## Vulnerability scan
 
-v0.8.2 (checked 2026-12-08 via the registry's scanner): 131 packages, 0
-known vulnerabilities. v0.8.3 not checked yet. `haproxy-awslc` and `awslc-libs` come from the
+v0.8.2 and v0.8.3 (checked 2026-12-08 via the registry's scanner): 131
+packages each, identical package versions, 0 known vulnerabilities. `haproxy-awslc` and `awslc-libs` come from the
 HAProxy Technologies repo, which the scanner most likely has no advisory
 data for, so "0" there means "not covered", not "verified clean".
 
