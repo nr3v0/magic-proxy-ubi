@@ -31,6 +31,12 @@ Volume=haproxy-maps.volume:/etc/haproxy/maps:Z
 Volume=haproxy-backups.volume:/etc/haproxy/backups:Z
 Volume=haproxy-spoe.volume:/etc/haproxy/spoe:Z
 Volume=haproxy-dataplane-storage.volume:/etc/haproxy/dataplane-storage:Z
+# Optional HA (two instances behind a floating VIP -- see examples/ha/ for
+# the keepalived sidecar + notify scripts that manage this, and uncomment
+# the HA_* vars in acme.env too). /mnt/ha-sync should be an NFS mount on
+# THIS host from your NAS -- :z (shared, lowercase) since the keepalived
+# sidecar also needs to reach the same path to write the lock file.
+#Volume=/mnt/ha-sync:/etc/haproxy/ha-sync:z
 # Ports 80/443 are privileged; the haproxy binary carries the
 # cap_net_bind_service file capability (set at image build time), which
 # normally suffices since that capability is already in Podman's default

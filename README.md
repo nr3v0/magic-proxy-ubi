@@ -22,6 +22,7 @@ All runtime configuration is driven by environment variables and mounted files, 
 4. [Configuration Reference](#configuration-reference)  
    - [General Settings](#general-settings)  
    - [ACME / Let’s Encrypt Settings](#acme--lets-encrypt-settings)  
+   - [High Availability Settings](#high-availability-settings-optional)  
    - [Data Plane API Settings](#data-plane-api-settings)  
 5. [Volume & Persistence Guidance](#volume--persistence-guidance)  
 6. [Usage Examples](#usage-examples)  
@@ -29,11 +30,13 @@ All runtime configuration is driven by environment variables and mounted files, 
    - [Using an env‑file and a domains file](#using-an-env-file-and-a-domains-file)  
    - [Updating domains at runtime](#updating-domains-at-runtime)  
    - [Running as a systemd service](#running-as-a-systemd-service)  
-7. [Operational Notes](#operational-notes)  
-8. [Versions & Dependencies](#versions--dependencies)  
-9. [Continuous Integration](#continuous-integration)  
-10. [Troubleshooting](#troubleshooting)  
-11. [License](#license)  
+7. [High Availability](#high-availability)  
+8. [Operational Notes](#operational-notes)  
+9. [Versions & Dependencies](#versions--dependencies)  
+10. [Releasing a New Version](#releasing-a-new-version)  
+11. [Continuous Integration](#continuous-integration)  
+12. [Troubleshooting](#troubleshooting)  
+13. [License](#license)  
     - [Third‑Party Components](#third-party-components)  
 
 ---  
@@ -130,6 +133,18 @@ Values marked **required** must be present for the respective feature to work; o
 
 > **Note**: `ACME_DOMAINS`/`ACME_DOMAINS_FILE` is a plain, manually‑maintained list — the agent never reads `haproxy.cfg`/`conf.d/`, so adding a route to your config doesn't automatically request it a cert, and removing one doesn't stop renewing it. If you're maintaining a real (non‑demo) `conf.d/`, `tools/check-acme-domains.py` cross‑checks your domains file against a TLS‑terminating frontend's ACLs and flags drift in either direction (`make check-acme-domains ACME_DOMAINS_FILE=path/to/domains.txt`).
 
+### High Availability Settings (optional)
+
+Only relevant when running two instances behind a floating VIP with active/passive cert sync — see [`examples/ha/README.md`](examples/ha/README.md) for the full setup guide and `CLAUDE.md` for the design rationale. Every var below is inert (and every existing ACME behavior above is unchanged) when `HA_ENABLED` is left at its default.
+
+| Variable | Required? | Default | Description |
+|----------|-----------|---------|-------------|
+| `HA_ENABLED` | **No** | `false` | Set to `true` to enable active/passive cert sync between two instances. |
+| `HA_NODE_ID` | **Yes** (if HA enabled) | – | This host's identity; must exactly match what this host's keepalived `notify_master` hook writes into `HA_LOCK_FILE` when active. |
+| `HA_LOCK_FILE` | **No** | `/etc/haproxy/ha-sync/active-node` | Shared-mount file naming the currently-active node. |
+| `HA_CERT_SYNC_DIR` | **No** | `/etc/haproxy/ha-sync/certs` | Shared-mount directory holding the canonical synced certs. |
+| `HA_POLL_INTERVAL` | **No** | `60` | Seconds between role/sync checks when HA is enabled — independent of `ACME_RENEW_INTERVAL`, which still paces how often the *active* host actually attempts `--issue`/`--cron`. |
+
 ### Data Plane API Settings
 
 The Data Plane API is configured via `/etc/haproxy/dataplaneapi.yaml` (mounted into the image). You normally do **not** need to change this file unless you want to alter the API port, authentication method, or storage paths. The relevant keys are:
@@ -150,13 +165,14 @@ The image declares the following as `VOLUME`s (see `ubi10/Containerfile`). Each 
 
 | Path | Holds | Persist it if… |
 |------|-------|-----------------|
-| `/etc/haproxy/conf.d` | Frontend/backend config | You're running your own real config instead of the bundled demo (see `CLAUDE.md`'s "Real config in `prod/`" for this project's own pattern). Mounting here **replaces** the baked-in demo entirely. |
+| `/etc/haproxy/conf.d` | Frontend/backend config | You're running your own real config instead of the bundled demo (see `CLAUDE.md`'s "Real config lives in a separate repo" for this project's own pattern — a private sibling repo, [`magic-proxy-config`](https://github.com/therevoman/magic-proxy-config)). Mounting here **replaces** the baked-in demo entirely. |
 | `/etc/haproxy/acme` | ACME account key, per-domain certs, renewal state (`LE_CONFIG_HOME`) | **Always**, once `ACME_ENABLED=true` — otherwise every restart re-issues certs and you'll hit Let's Encrypt rate limits. |
 | `/etc/haproxy/certs` | PEM files the `fe_https`-style bind loads (`ssl_certs_dir`) | Always, in step with `/etc/haproxy/acme` — this is where `acme-deploy-dataplane.sh` actually writes the certs HAProxy serves. |
 | `/etc/haproxy/maps` | Live-editable HAProxy map files (`maps_dir`) | You manage maps via the Data Plane API and want edits to survive a restart. |
 | `/etc/haproxy/backups` | The Data Plane API's last 5 config backups (`backups_dir`) | You want that backup history to survive a restart; not required for correct operation. |
 | `/etc/haproxy/spoe` | SPOE agent config (`spoe_dir`) | You use SPOE and manage its config via the Data Plane API. |
 | `/etc/haproxy/dataplane-storage` | Misc Data Plane API storage (`dataplane_storage_dir`) | Generally worth persisting alongside the others. |
+| `/etc/haproxy/ha-sync` | Lock file + canonical synced certs, only used when `HA_ENABLED=true` (`HA_LOCK_FILE`/`HA_CERT_SYNC_DIR`) | Only if you're running two instances behind a floating VIP — see [`examples/ha/README.md`](examples/ha/README.md). Unlike every other row here, this one is meant to be a *shared* mount across both hosts (e.g. NFS from a NAS), not just persisted locally. |
 
 For most real deployments, mount at least `/etc/haproxy/acme` and `/etc/haproxy/certs`; add the rest if you're actively managing maps/backups/SPOE through the Data Plane API.
 
@@ -325,6 +341,15 @@ sudo systemctl start magic-proxy.service
 
 ---  
 
+<a name="high-availability"></a>
+## High Availability
+
+Running two instances behind a floating VIP, with **identical certificates on both hosts** at all times, is supported via `HA_ENABLED` (see the [High Availability Settings](#high-availability-settings-optional) table above) plus a separate keepalived process/container managing the VIP — keepalived is deliberately never bundled into this image (it needs `CAP_NET_ADMIN`/`CAP_NET_RAW`, which would undermine the whole minimal-privilege design here). Only the currently-active host issues/renews certs; the passive host syncs them from a shared mount instead of issuing its own.
+
+See [`examples/ha/README.md`](examples/ha/README.md) for the full setup guide (prerequisites, per-platform keepalived install steps, verifying failover) and `CLAUDE.md`'s HA notes for the design rationale and accepted tradeoffs.
+
+---  
+
 <a name="operational-notes"></a>
 ## Operational Notes
 
@@ -332,7 +357,7 @@ sudo systemctl start magic-proxy.service
 * **Logging** – All significant actions are logged to `stdout`/`stderr` and can be inspected with `podman logs -f <container>`. Look for prefixes `[acme-agent]` and `[acme-deploy]`.  
 * **Health checks** – The image ships with a built-in `HEALTHCHECK` that curls the unauthenticated HAProxy stats endpoint (`http://127.0.0.1:8404/stats`); `podman ps` / `docker ps` will show `healthy` once HAProxy is serving. Point any external monitor at the same endpoint. To additionally verify TLS, open an SSL connection to `:443` and check the served certificate (`openssl s_client -servername <domain>`).  
 * **Default user** – The container runs as uid **1001** / gid **0** by default (non-root). It also works under any UID you assign (e.g. `podman run --user`); all writable paths are group-0 / `g=u`.  
-* **Scaling** – Because the agent stores its state in a shared volume, multiple replicas can safely run **as long as they share the same `/etc/haproxy/acme` and `/etc/haproxy/certs` volumes** (the certs a replica serves come from `/etc/haproxy/certs`, not directly from the ACME state). However, only one instance should perform the ACME issuance/renewal at a time to avoid race conditions; the current design uses file‑based locking inside `acme.sh` (it creates a lockfile in `$LE_WORKING_DIR`) which makes concurrent instances safe.  
+* **Scaling** – Because the agent stores its state in a shared volume, multiple replicas can safely run **as long as they share the same `/etc/haproxy/acme` and `/etc/haproxy/certs` volumes** (the certs a replica serves come from `/etc/haproxy/certs`, not directly from the ACME state). However, only one instance should perform the ACME issuance/renewal at a time to avoid race conditions; the current design uses file‑based locking inside `acme.sh` (it creates a lockfile in `$LE_WORKING_DIR`) which makes concurrent instances safe. This assumes genuinely shared storage (e.g. co-located replicas on one cluster with a common backend) — for two *separate hosts* with no such shared `LE_CONFIG_HOME`, see [High Availability](#high-availability) instead, which keeps each host's ACME state independent and syncs only the final certs.  
 * **Updating base images** – To pick up security patches, simply rebuild the image (`podman build …`) and redeploy. The application‑specific configuration (config files, volumes) remains unchanged.  
 
 ---  
@@ -364,13 +389,45 @@ Beyond reproducibility, pinning `ACME_SH_REF` away from the floating `master` de
 
 ---  
 
+<a name="releasing-a-new-version"></a>
+## Releasing a New Version
+
+The image's own release version (distinct from the pinned HAProxy/Data Plane
+API/acme.sh component versions in [Versions & Dependencies](#versions--dependencies)
+above) is tracked in the repo-root `VERSION` file, a plain `x.y.z` with no `v`
+prefix in the file itself. `make build` always tags the image both `:latest`
+and `:v$(VERSION)` (the `v` prefix matches existing tags already on the
+registry, e.g. `v0.6.0`); `make release` additionally pushes both tags to
+`REGISTRY_IMAGE` (default `quay.openshift.works/nrevo/magic-proxy-ubi`).
+
+```bash
+# bump the version deliberately -- it's never derived automatically
+echo 0.8.0 > VERSION
+
+make release   # build, tag :latest and :v0.8.0, push both
+git tag v0.8.0 && git push --tags   # make release reminds you of this step
+```
+
+The point of the version tag: a bad release is a rollback, not a rebuild.
+Pull the previous `:vX.Y.Z` tag on whatever host runs the container instead
+of trying to reconstruct an old build from git history — `make release` never
+overwrites a prior version tag, only `:latest`.
+
+---  
+
 <a name="continuous-integration"></a>
 ## Continuous Integration
 
 Two layers of checks are provided:
 
-* **`Makefile`** — local targets: `make lint` (shell `sh -n` syntax check), `make build` (build the image), `make test` (build + boot a container and confirm it starts), `make clean`.
-* **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — on push/PR it runs the shell lint + ShellCheck, builds the image, validates the HAProxy config (`haproxy -c`), and smoke-tests that the container boots and the stats endpoint answers.
+* **`Makefile`** — local targets: `make lint` (shell `sh -n` syntax check plus the ACL-shadowing/auth-gap checker against the tracked demo config, see below), `make build` (build the image), `make test` (build + boot a container and confirm it starts), `make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d` (run the same checker against your real config, which lives in a separate private repo — see "Real config lives in a separate repo" in `CLAUDE.md`), `make clean`.
+* **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — on push/PR it runs the shell lint + ShellCheck, the conf.d routing/auth-gap checker (against the tracked demo config only — the real config lives in a separate repo and is never present in CI), builds the image, validates the HAProxy config (`haproxy -c`), and smoke-tests that the container boots and the stats endpoint answers.
+
+**`tools/check-conf-routing.py`** catches two bug classes `haproxy -c` cannot, because both are about meaning, not syntax: (1) ACL shadowing, where an earlier `use_backend ... if <acl>` rule's pattern is a prefix/substring/suffix of (or identical to) a later rule's pattern on the same subject, so the earlier rule silently steals the later one's traffic; and (2) a backend defining an `http_auth(...)` ACL that's never actually referenced by an `http-request auth/deny/tarpit` line, so the auth gate has no effect. Run it locally against the real config before pushing a routing or auth change (adjust the path if your `magic-proxy-config` checkout lives elsewhere):
+
+```bash
+make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d
+```
 
 ```bash
 make lint     # fast syntax check, no build

@@ -46,9 +46,24 @@ services:
       ACME_ENABLED: "false"
       ACME_CA: letsencrypt
       ACME_DOMAINS_FILE: /etc/haproxy/acme/domains.txt
+      # ACME_DOMAINS: "example.com *.example.com"   # legacy alternative to ACME_DOMAINS_FILE; the file takes precedence if it has real entries
       ACME_EMAIL: you@example.com
       PORKBUN_API_KEY: pk1_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
       PORKBUN_SECRET_API_KEY: sk1_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+      # ACME_RENEW_INTERVAL: "43200"   # seconds between renewal checks (default 12h); rarely needs changing
+      # ACME_EXTRA_ARGS: ""            # extra flags passed verbatim to `acme.sh --issue`
+
+      # Data Plane API base URL used by the ACME deploy hook -- only needs
+      # changing if you've moved the Data Plane API off its default port.
+      # DATAPLANE_URL: "http://127.0.0.1:5555"
+
+      # Optional HA -- see examples/ha/. Leave HA_ENABLED unset/false for a
+      # single-instance deployment.
+      #HA_ENABLED: "true"
+      #HA_NODE_ID: qnap
+      #HA_LOCK_FILE: /etc/haproxy/ha-sync/active-node
+      #HA_CERT_SYNC_DIR: /etc/haproxy/ha-sync/certs
+      #HA_POLL_INTERVAL: "60"
 
     volumes:
       # Frontend/backend config. Populate with either the bundled demo
@@ -70,3 +85,11 @@ services:
       - /share/Container/magic-proxy-ubi/backups:/etc/haproxy/backups
       - /share/Container/magic-proxy-ubi/spoe:/etc/haproxy/spoe
       - /share/Container/magic-proxy-ubi/dataplane-storage:/etc/haproxy/dataplane-storage
+
+      # Optional HA (two instances behind a floating VIP -- see examples/ha/
+      # for the keepalived sidecar + notify scripts, and uncomment the HA_*
+      # environment vars above too). Since this container IS running on the
+      # NAS, it can bind-mount the shared data directly -- no NFS round-trip
+      # needed on this side; MS-01 (or whatever the other host is) mounts
+      # this same directory over NFS instead.
+      #- /share/Container/magic-proxy-ubi/ha-sync:/etc/haproxy/ha-sync

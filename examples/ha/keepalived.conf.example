@@ -1,0 +1,69 @@
+# keepalived.conf -- floating VIP for two magic-proxy-ubi instances.
+#
+# One copy PER HOST, with THIS host's own values filled in (the
+# <ANGLE_BRACKET> placeholders below). Both hosts otherwise share the same
+# virtual_router_id / virtual_ipaddress / auth_pass / peer-of-each-other
+# relationship.
+#
+# state is BACKUP on BOTH hosts, deliberately -- never hardcode one host as
+# MASTER. keepalived picks the actual master purely by priority, so there's
+# no assumption baked into the config about which host "should" be master
+# that could cause a rebooting ex-master to pre-empt a healthy current one.
+# Give your preferred host (the more reliable/dedicated one) the higher
+# priority instead.
+#
+# unicast_peer is used deliberately instead of VRRP's multicast default --
+# consumer NAS/switch network stacks are inconsistent about passing
+# multicast traffic; unicast is point-to-point and just works.
+#
+# This file only manages the VIP and the active/passive handoff signal
+# (via notify-master.sh/notify-backup.sh writing HA_LOCK_FILE) -- it knows
+# nothing about certs or magic-proxy-ubi's own config. See
+# examples/ha/README.md for the full picture and install steps (native
+# keepalived on a real host vs. a container on QNAP).
+
+global_defs {
+    router_id <THIS_HOST_NAME>          # e.g. ms01 / qnap -- just a label
+}
+
+vrrp_script chk_magic_proxy {
+    script "/usr/bin/curl -fs http://127.0.0.1:8404/stats"
+    interval 5
+    timeout 3
+    fall 3
+    rise 2
+}
+
+vrrp_instance VI_MAGIC_PROXY {
+    state BACKUP
+    interface <THIS_HOST_INTERFACE>     # the real LAN interface, e.g. eth0
+    virtual_router_id 51
+    priority <THIS_HOST_PRIORITY>       # higher wins -- e.g. 150 on your preferred host, 100 on the other
+    advert_int 1
+
+    unicast_src_ip <THIS_HOST_IP>       # this host's own real LAN IP
+    unicast_peer {
+        <OTHER_HOST_IP>                 # the OTHER host's real LAN IP
+    }
+
+    authentication {
+        auth_type PASS
+        auth_pass <SHARED_VRRP_PASSWORD>   # same string on both hosts -- keep it out of git
+    }
+
+    virtual_ipaddress {
+        192.0.2.10/24
+    }
+
+    track_script {
+        chk_magic_proxy
+    }
+
+    # Both scripts need HA_NODE_ID (matching THIS host's magic-proxy-ubi
+    # container's own HA_NODE_ID) and HA_LOCK_FILE in their environment --
+    # see examples/ha/README.md for how that's wired up depending on
+    # whether keepalived is native or containerized on this host.
+    notify_master "/usr/local/bin/notify-master.sh"
+    notify_backup "/usr/local/bin/notify-backup.sh"
+    notify_fault  "/usr/local/bin/notify-backup.sh"
+}

@@ -1,0 +1,46 @@
+# QNAP Container Station template for the keepalived sidecar that manages
+# the floating VIP -- runs ALONGSIDE, not inside, the magic-proxy-ubi
+# container from examples/qnap/docker-compose.yml. See examples/ha/README.md
+# for the full picture and why keepalived is a separate container here.
+#
+# QNAP has no native package manager, so keepalived has to run as a
+# container here (unlike a real Linux host like MS-01, where installing
+# the native `keepalived` RPM via dnf is simpler and better-documented --
+# see examples/ha/README.md's MS-01 section). This example uses
+# osixia/keepalived; verify the exact config file path for whatever
+# keepalived image/tag you actually pull -- it varies between images, and
+# this hasn't been verified against a specific pinned version.
+#
+# Every /share/Container/magic-proxy-ubi/... path below is a placeholder --
+# match it to whatever you used in examples/qnap/docker-compose.yml.
+
+services:
+  keepalived:
+    image: osixia/keepalived:2.0.20
+    container_name: magic-proxy-keepalived
+    restart: unless-stopped
+    network_mode: host
+
+    # keepalived needs to manage the VIP on a real interface and send/
+    # receive raw VRRP packets -- neither works through NAT'd bridge
+    # networking (hence network_mode: host above) or without these two
+    # capabilities.
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+
+    environment:
+      HA_NODE_ID: qnap
+      HA_LOCK_FILE: /etc/haproxy/ha-sync/active-node
+
+    volumes:
+      # Edit the <PLACEHOLDER>s in your own copy of keepalived.conf.example
+      # first (this host's IP/interface/priority, the other host's IP, the
+      # shared VRRP password) before mounting it in.
+      - /share/Container/magic-proxy-ubi/ha/keepalived.conf:/usr/local/etc/keepalived/keepalived.conf:ro
+      - /share/Container/magic-proxy-ubi/ha/notify-master.sh:/usr/local/bin/notify-master.sh:ro
+      - /share/Container/magic-proxy-ubi/ha/notify-backup.sh:/usr/local/bin/notify-backup.sh:ro
+      # Same shared directory the magic-proxy-ubi container itself mounts
+      # at /etc/haproxy/ha-sync (see examples/qnap/docker-compose.yml) --
+      # keepalived's notify hooks need to reach the same lock file.
+      - /share/Container/magic-proxy-ubi/ha-sync:/etc/haproxy/ha-sync

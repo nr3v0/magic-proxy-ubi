@@ -1,30 +1,48 @@
-.PHONY: build lint test clean check-acme-domains
+.PHONY: build lint test clean check-acme-domains check-routing release
 
-IMAGE ?= magic-proxy-ubi:latest
+# x.y.z release version, bumped by hand in the VERSION file when you cut a
+# release -- not derived from git tags/commits, to keep this a deliberate,
+# reviewable act rather than something that silently changes on every push.
+# Tagged with a v-prefix (v$(VERSION)) to match pre-existing tags already on
+# the registry (v0.5.0, v0.6.0, pushed manually before this file existed).
+VERSION := $(shell cat VERSION 2>/dev/null || echo 0.0.0-dev)
+IMAGE_NAME ?= magic-proxy-ubi
+IMAGE ?= $(IMAGE_NAME):latest
+# Where `make release` pushes to -- the registry the real deployment (QNAS)
+# pulls from. Override for a different registry/namespace.
+REGISTRY_IMAGE ?= quay.openshift.works/nrevo/magic-proxy-ubi
 # Build context is ubi10/ because the Containerfile COPYs are relative to it.
 CONTEXT := ubi10
 # `--format docker` is required so the embedded HEALTHCHECK is preserved
 # (the default OCI format silently drops it).
 BUILD_FORMAT ?= docker
 
-# Build the image. ubi10/conf.d/ holds only the tracked demo frontend/backend
-# config -- real per-deployment config lives in prod/conf.d/ (gitignored) and
-# is never baked in; mount it over /etc/haproxy/conf.d/ at runtime instead
-# (VOLUME in the Containerfile), see CLAUDE.md.
+# Build the image, tagged both :latest and :v$(VERSION) -- the version tag is
+# what makes a rollback `docker run <old-tag>` instead of a rebuild from git
+# history. ubi10/conf.d/ holds only the tracked demo frontend/backend config
+# -- real per-deployment config lives in the separate, private
+# magic-proxy-config repo (environments/<env>/conf.d/) and is never baked
+# in; mount it over /etc/haproxy/conf.d/ at runtime instead (VOLUME in the
+# Containerfile), see CLAUDE.md.
 build:
-	podman build --format $(BUILD_FORMAT) -f $(CONTEXT)/Containerfile -t $(IMAGE) $(CONTEXT)
+	podman build --format $(BUILD_FORMAT) --build-arg VERSION=v$(VERSION) \
+	  -f $(CONTEXT)/Containerfile -t $(IMAGE_NAME):latest -t $(IMAGE_NAME):v$(VERSION) $(CONTEXT)
 
-# Run basic syntax checks on shell scripts
+# Run basic syntax checks on shell scripts, plus the routing/auth-gap linter
+# against the tracked demo config (see check-routing below for real config).
 lint:
 	@echo "Linting shell scripts..."
 	@for f in ubi10/scripts/*.sh; do echo "  $$f"; sh -n "$$f" || exit 1; done
 	@echo "Shell syntax check passed."
+	@echo "Checking demo conf.d for ACL shadowing / auth gaps..."
+	python3 tools/check-conf-routing.py --conf-dir ubi10/conf.d
 
 # Build, boot the container (no real ACME calls), confirm it starts, then tear down.
 test: build
 	@echo "Running test container..."
 	@printf 'test1.example.com\ntest2.example.com\n' > ubi10/test-dummy-domains.txt
 	@mkdir -p ubi10/test-acme-data
+	@chmod g+w ubi10/test-acme-data  # container always runs gid 0; mkdir's default perms aren't group-writable
 	@podman rm -f haproxy-test >/dev/null 2>&1 || true
 	@podman run -d --name haproxy-test \
 	  -v $$(pwd)/ubi10/test-dummy-domains.txt:/etc/haproxy/acme/domains.txt:ro,Z \
@@ -52,12 +70,41 @@ clean:
 
 # Cross-check an ACME domains file against a TLS-terminating frontend's ACLs
 # (see tools/check-acme-domains.py -- flags drift, doesn't fix it). Your real
-# domains file lives under gitignored prod/, so there's no sane default here.
-#   make check-acme-domains ACME_DOMAINS_FILE=prod/your-domains.txt
-FRONTEND ?= prod/conf.d/11-fe-https-term.cfg
+# domains file lives in the separate, private magic-proxy-config repo
+# (see CLAUDE.md), so there's no sane default here.
+#   make check-acme-domains ACME_DOMAINS_FILE=../magic-proxy-config/environments/prod/revoweb_domains.txt
+FRONTEND ?= ../magic-proxy-config/environments/prod/conf.d/11-fe-https-term.cfg
 check-acme-domains:
 	@if [ -z "$(ACME_DOMAINS_FILE)" ]; then \
 		echo "Usage: make check-acme-domains ACME_DOMAINS_FILE=path/to/domains.txt [FRONTEND=path/to/fe.cfg]"; \
 		exit 2; \
 	fi
 	python3 tools/check-acme-domains.py --domains $(ACME_DOMAINS_FILE) --frontend $(FRONTEND)
+
+# Catch ACL shadowing (an earlier use_backend rule's pattern silently
+# swallows a later one's traffic) and auth ACLs defined but never enforced
+# -- see tools/check-conf-routing.py. `make lint` already runs this against
+# the tracked demo config; point this at your real config in the separate
+# magic-proxy-config repo.
+#   make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d
+check-routing:
+	@if [ -z "$(CONF_DIR)" ]; then \
+		echo "Usage: make check-routing CONF_DIR=path/to/conf.d"; \
+		exit 2; \
+	fi
+	python3 tools/check-conf-routing.py --conf-dir $(CONF_DIR)
+
+# Build, tag, and push a release to REGISTRY_IMAGE as both :$(VERSION) and
+# :latest. The old :latest on the registry is left alone until this push
+# succeeds, and the version tag is never overwritten by a later release, so
+# rolling back is `docker pull $(REGISTRY_IMAGE):<old-version>` on whatever
+# host runs the container -- no rebuild needed. Bump VERSION (x.y.z) before
+# running this; it is not derived automatically.
+#   make release
+release: build
+	podman tag $(IMAGE_NAME):v$(VERSION) $(REGISTRY_IMAGE):v$(VERSION)
+	podman tag $(IMAGE_NAME):latest $(REGISTRY_IMAGE):latest
+	podman push $(REGISTRY_IMAGE):v$(VERSION)
+	podman push $(REGISTRY_IMAGE):latest
+	@echo "Released $(REGISTRY_IMAGE):v$(VERSION) (and :latest)."
+	@echo "Don't forget: git tag v$(VERSION) && git push --tags"

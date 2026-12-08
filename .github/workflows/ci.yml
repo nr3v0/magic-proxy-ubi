@@ -31,6 +31,15 @@ jobs:
           severity: error
           scandir: ./ubi10/scripts
 
+      - name: Conf.d routing/auth-gap check (demo config)
+        run: |
+          # Real per-deployment config (prod/conf.d/) is gitignored and never
+          # present here -- this runs against the tracked demo config instead,
+          # as a smoke test that the checker itself still works. Run
+          # `make check-routing CONF_DIR=prod/conf.d` locally against the real
+          # config before pushing a routing/ACL change.
+          python3 tools/check-conf-routing.py --conf-dir ubi10/conf.d
+
   build:
     name: Build image
     runs-on: ubuntu-latest

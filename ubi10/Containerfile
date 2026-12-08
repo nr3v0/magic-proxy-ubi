@@ -1,7 +1,13 @@
 FROM registry.access.redhat.com/ubi10/ubi-minimal
 
+# Set by `make build`/`make release` from the repo-root VERSION file; defaults
+# to 0.0.0-dev for a manual `podman build` with no --build-arg, so a locally
+# built image is clearly distinguishable from a real release.
+ARG VERSION=0.0.0-dev
+
 LABEL name="magic-proxy-ubi" \
       vendor="Custom" \
+      version="${VERSION}" \
       summary="HAProxy 3.3 AWS-LC on UBI 10" \
       description="HAProxy AWS-LC package from HAProxyTech repo with Data Plane API on UBI 10"
 
@@ -19,6 +25,7 @@ ENV HAPROXY_GPG_KEY_URL=https://www.haproxy.com/download/haproxy/HAPROXY-key-com
     HAPROXY_SPOE_DIR=/etc/haproxy/spoe \
     HAPROXY_DATAPLANE_STORAGE_DIR=/etc/haproxy/dataplane-storage \
     HAPROXY_ACME_DIR=/etc/haproxy/acme \
+    HAPROXY_HA_SYNC_DIR=/etc/haproxy/ha-sync \
     DATAPLANE_VERSION=3.3.3 \
     DATAPLANE_URL_BASE=https://github.com/haproxytech/dataplaneapi/releases/download \
     HOME=/tmp \
@@ -32,7 +39,12 @@ ENV HAPROXY_GPG_KEY_URL=https://www.haproxy.com/download/haproxy/HAPROXY-key-com
     ACME_RENEW_INTERVAL=43200 \
     DATAPLANE_URL=http://127.0.0.1:5555 \
     DATAPLANE_USER=admin \
-    DATAPLANE_PASS=change-me
+    DATAPLANE_PASS=change-me \
+    HA_ENABLED=false \
+    HA_NODE_ID="" \
+    HA_LOCK_FILE=/etc/haproxy/ha-sync/active-node \
+    HA_CERT_SYNC_DIR=/etc/haproxy/ha-sync/certs \
+    HA_POLL_INTERVAL=60
 
 # findutils/tar are genuinely used at build time (find for the setgid/perm
 # fixups below, tar to unpack acme.sh) -- tried installing-and-removing them
@@ -80,10 +92,10 @@ RUN set -eux; \
     setcap 'cap_net_bind_service=+ep' "$(command -v haproxy)"; \
     microdnf clean all; \
     rm -rf /var/cache/dnf /var/cache/yum /tmp/*; \
-    mkdir -p "${HAPROXY_CFG_DIR}" "${HAPROXY_CONF_D_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_BACKUP_DIR}" "${HAPROXY_MAPS_DIR}" "${HAPROXY_SPOE_DIR}" "${HAPROXY_DATAPLANE_STORAGE_DIR}" "${HAPROXY_ACME_DIR}" /run/haproxy /tmp/haproxy /tmp/haproxy-transactions /tmp/spoe-haproxy; \
-    chgrp -R 0 "${HAPROXY_CFG_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_BACKUP_DIR}" "${HAPROXY_MAPS_DIR}" "${HAPROXY_SPOE_DIR}" "${HAPROXY_DATAPLANE_STORAGE_DIR}" "${HAPROXY_ACME_DIR}" /run/haproxy /tmp/haproxy /tmp/haproxy-transactions /tmp/spoe-haproxy /tmp; \
-    chmod -R g=u "${HAPROXY_CFG_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_BACKUP_DIR}" "${HAPROXY_MAPS_DIR}" "${HAPROXY_SPOE_DIR}" "${HAPROXY_DATAPLANE_STORAGE_DIR}" "${HAPROXY_ACME_DIR}" /run/haproxy /tmp/haproxy /tmp/haproxy-transactions /tmp/spoe-haproxy /tmp; \
-    find "${HAPROXY_CFG_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_ACME_DIR}" /run/haproxy /tmp/haproxy -type d -exec chmod g+s {} \;
+    mkdir -p "${HAPROXY_CFG_DIR}" "${HAPROXY_CONF_D_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_BACKUP_DIR}" "${HAPROXY_MAPS_DIR}" "${HAPROXY_SPOE_DIR}" "${HAPROXY_DATAPLANE_STORAGE_DIR}" "${HAPROXY_ACME_DIR}" "${HAPROXY_HA_SYNC_DIR}/certs" "${HAPROXY_ACME_DIR}/ha-sync-state" /run/haproxy /tmp/haproxy /tmp/haproxy-transactions /tmp/spoe-haproxy; \
+    chgrp -R 0 "${HAPROXY_CFG_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_BACKUP_DIR}" "${HAPROXY_MAPS_DIR}" "${HAPROXY_SPOE_DIR}" "${HAPROXY_DATAPLANE_STORAGE_DIR}" "${HAPROXY_ACME_DIR}" "${HAPROXY_HA_SYNC_DIR}" /run/haproxy /tmp/haproxy /tmp/haproxy-transactions /tmp/spoe-haproxy /tmp; \
+    chmod -R g=u "${HAPROXY_CFG_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_BACKUP_DIR}" "${HAPROXY_MAPS_DIR}" "${HAPROXY_SPOE_DIR}" "${HAPROXY_DATAPLANE_STORAGE_DIR}" "${HAPROXY_ACME_DIR}" "${HAPROXY_HA_SYNC_DIR}" /run/haproxy /tmp/haproxy /tmp/haproxy-transactions /tmp/spoe-haproxy /tmp; \
+    find "${HAPROXY_CFG_DIR}" "${HAPROXY_STATE_DIR}" "${HAPROXY_CERT_DIR}" "${HAPROXY_ACME_DIR}" "${HAPROXY_HA_SYNC_DIR}" /run/haproxy /tmp/haproxy -type d -exec chmod g+s {} \;
 
 # Install acme.sh (full tree, so the dns_porkbun DNS-01 plugin is available) and
 # generate a throwaway self-signed bootstrap cert so the HTTPS frontend can bind
@@ -117,7 +129,11 @@ RUN set -eux; \
         /etc/haproxy/haproxy.cfg \
         /etc/haproxy/dataplaneapi.yaml; \
     chmod 0755 /usr/local/bin/*.sh; \
-    chmod 0644 /etc/haproxy/haproxy.cfg; \
+    # Group-writable (unlike the other static files below) because the
+    # entrypoint rewrites this file in place at every container start to
+    # expand DATAPLANE_USER/DATAPLANE_PASS into the dataplaneapi userlist --
+    # see container-entrypoint-dataplane.sh and the comment in haproxy.cfg.
+    chmod 0664 /etc/haproxy/haproxy.cfg; \
     chmod 0640 /etc/haproxy/dataplaneapi.yaml; \
     find /etc/haproxy/conf.d /etc/haproxy/acme -type f -exec chmod 0644 {} \;
 
@@ -150,7 +166,14 @@ EXPOSE 80 443 8444 6443 22623 8404 5555
 #   /etc/haproxy/dataplane-storage  dataplane_storage_dir -- misc Data Plane API storage
 #   /etc/haproxy/maps                maps_dir           -- live-editable HAProxy map files
 #   /etc/haproxy/backups             backups_dir        -- Data Plane API's config edit history
-VOLUME ["/etc/haproxy/conf.d", "/etc/haproxy/certs", "/etc/haproxy/acme", "/etc/haproxy/spoe", "/etc/haproxy/dataplane-storage", "/etc/haproxy/maps", "/etc/haproxy/backups"]
+#   /etc/haproxy/ha-sync             (HA_LOCK_FILE/HA_CERT_SYNC_DIR) -- only used when
+#     HA_ENABLED=true: a shared mount (e.g. NFS from a NAS) two instances behind a
+#     floating VIP both bind here. Holds a lock file a keepalived notify hook
+#     (managed entirely outside this container -- see examples/ha/) writes to name
+#     the currently-active instance, and the canonical copies of certs that instance
+#     publishes; the passive instance syncs from here instead of issuing its own.
+#     Unused, empty, harmless when HA_ENABLED=false (the default).
+VOLUME ["/etc/haproxy/conf.d", "/etc/haproxy/certs", "/etc/haproxy/acme", "/etc/haproxy/spoe", "/etc/haproxy/dataplane-storage", "/etc/haproxy/maps", "/etc/haproxy/backups", "/etc/haproxy/ha-sync"]
 
 #STOPSIGNAL SIGUSR1
 STOPSIGNAL SIGTERM

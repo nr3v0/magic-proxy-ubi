@@ -3,14 +3,14 @@
 # acme.sh --reloadcmd hook: push a freshly issued/renewed certificate into
 # HAProxy via the Data Plane API SSL certificate storage, then trigger a
 # hitless reload (force_reload=true -> reload_cmd -> haproxy-reload.sh -> USR2).
+# When HA_ENABLED=true, also publishes the PEM to the HA cert-sync mount so
+# the passive host can pick it up (see acme-dataplane-lib.sh, acme-agent.sh).
 #
 # acme.sh exports these for the reloadcmd:
 #   Le_Domain, CERT_FULLCHAIN_PATH, CERT_KEY_PATH, CERT_PATH, CA_CERT_PATH
 set -eu
 
-DPA_URL="${DATAPLANE_URL:-http://127.0.0.1:5555}"
-DPA_USER="${DATAPLANE_USER:-admin}"
-DPA_PASS="${DATAPLANE_PASS:-change-me}"
+. /usr/local/bin/acme-dataplane-lib.sh
 
 DOMAIN="${Le_Domain:?Le_Domain not set by acme.sh}"
 : "${CERT_FULLCHAIN_PATH:?CERT_FULLCHAIN_PATH not set by acme.sh}"
@@ -28,29 +28,15 @@ cat "$CERT_FULLCHAIN_PATH" "$CERT_KEY_PATH" > "$PEM"
 
 log() { echo "[acme-deploy] $*"; }
 
-log "pushing $CERT_NAME to $DPA_URL"
+log "pushing $CERT_NAME to ${DATAPLANE_URL:-http://127.0.0.1:5555}"
 
-# Update first; if the cert isn't in storage yet, create it. Both force a reload.
-code=$(curl -sS -o /dev/null -w '%{http_code}' \
-    -u "$DPA_USER:$DPA_PASS" \
-    -H 'Content-Type: text/plain' \
-    -X PUT "$DPA_URL/v3/services/haproxy/storage/ssl_certificates/$CERT_NAME?force_reload=true" \
-    --data-binary @"$PEM" || echo 000)
+# This script is a short-lived subprocess acme.sh forks per reload (unlike
+# acme-agent.sh, which sources the same lib into a long-lived daemon), so a
+# hard exit on failure here is fine -- see acme-dataplane-lib.sh's header
+# for why the library functions themselves never exit.
+dataplane_push_pem "$CERT_NAME" "$PEM" || exit 1
 
-case "$code" in
-    2*)
-        log "updated $CERT_NAME (HTTP $code)"
-        ;;
-    404)
-        log "cert not in storage yet, creating $CERT_NAME"
-        curl -fsS \
-            -u "$DPA_USER:$DPA_PASS" \
-            -X POST "$DPA_URL/v3/services/haproxy/storage/ssl_certificates?force_reload=true" \
-            -F "file_upload=@${PEM};filename=${CERT_NAME}" >/dev/null
-        log "created $CERT_NAME"
-        ;;
-    *)
-        log "ERROR: Data Plane API returned HTTP $code for $CERT_NAME" >&2
-        exit 1
-        ;;
-esac
+# Best-effort: a NAS outage here must not undo the local deploy that just
+# succeeded above, so this is intentionally non-fatal.
+ha_publish_pem "$CERT_NAME" "$PEM" || \
+    log "WARNING: HA publish of $CERT_NAME failed; will retry on next successful renewal"
