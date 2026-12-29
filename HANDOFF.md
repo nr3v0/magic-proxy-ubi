@@ -10,7 +10,7 @@ Container image for HAProxy 3.3 (AWS-LC) + Data Plane API + acme.sh on
 UBI 10, run unprivileged as a drop-in replacement for the pfSense HAProxy
 package.
 
-## Current state (2026-12-08)
+## Current state (2026-12-29)
 
 - `main` at the merge of PR #5. Released v0.8.3 (`:v0.8.3` and `:latest`,
   same digest) to `quay.openshift.works/nrevo/magic-proxy-ubi`; git tags
@@ -20,13 +20,17 @@ package.
   `make nas-update-image` + `make help` (PR #3), this file (PR #4), and
   the v0.8.3 release (PR #5, a rebuild with no source changes).
 
+- The real config is now generated in `magic-proxy-config`. The two checkers in
+  `tools/` were updated to read it. Before that, `check-routing` reported OK
+  after skipping most of the generated file.
+
 ## In progress
 
 Nothing in this repo.
 
 ## Waiting on owner
 
-Nothing.
+- Merge the PR from `fix/checkers-generated-config`.
 
 ## Vulnerability scan
 
@@ -48,7 +52,7 @@ None recorded.
   gitignored `nas.env` and run scripts from `magic-proxy-config`.
 - PRs are merged with merge commits so release tags stay on `main`.
 - `make` with no target still builds (`.DEFAULT_GOAL := build`).
-- Open design problems are tracked in `DESIGN-FLAWS.md` (1–4, 6, 7, 9, 11).
+- Open design problems are tracked in `DESIGN-FLAWS.md` (2, 6, 7, 9, 11).
 
 ## Reviews
 

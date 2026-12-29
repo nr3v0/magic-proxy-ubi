@@ -428,17 +428,17 @@ digest before it stops anything.
 
 Two layers of checks are provided:
 
-* **`Makefile`** — local targets: `make lint` (shell `sh -n` syntax check plus the ACL-shadowing/auth-gap checker against the tracked demo config, see below), `make build` (build the image), `make test` (build + boot a container and confirm it starts), `make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d` (run the same checker against your real config, which lives in a separate private repo — see "Real config lives in a separate repo" in `CLAUDE.md`), `make clean`.
+* **`Makefile`** — local targets: `make lint` (shell `sh -n` syntax check, the tests for both config checkers, and the ACL-shadowing/auth-gap checker against the tracked demo config, see below), `make build` (build the image), `make test` (build + boot a container and confirm it starts), `make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d` (run the same checker against your real config, which lives in a separate private repo — see "Real config lives in a separate repo" in `CLAUDE.md`), `make clean`.
 * **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — on push/PR it runs the shell lint + ShellCheck, the conf.d routing/auth-gap checker (against the tracked demo config only — the real config lives in a separate repo and is never present in CI), builds the image, validates the HAProxy config (`haproxy -c`), and smoke-tests that the container boots and the stats endpoint answers.
 
-**`tools/check-conf-routing.py`** catches two bug classes `haproxy -c` cannot, because both are about meaning, not syntax: (1) ACL shadowing, where an earlier `use_backend ... if <acl>` rule's pattern is a prefix/substring/suffix of (or identical to) a later rule's pattern on the same subject, so the earlier rule silently steals the later one's traffic; and (2) a backend defining an `http_auth(...)` ACL that's never actually referenced by an `http-request auth/deny/tarpit` line, so the auth gate has no effect. Run it locally against the real config before pushing a routing or auth change (adjust the path if your `magic-proxy-config` checkout lives elsewhere):
+**`tools/check-conf-routing.py`** catches two bug classes `haproxy -c` cannot, because both are about meaning, not syntax: (1) ACL shadowing, where an earlier `use_backend ... if <acl>` rule's pattern is a prefix/substring/suffix of (or identical to) a later rule's pattern on the same subject, so the earlier rule silently steals the later one's traffic; and (2) a backend defining an `http_auth(...)` ACL that's never actually referenced by an `http-request auth/deny/tarpit` line, so the auth gate has no effect. Run it locally against the real config before pushing a routing or auth change (adjust the path if your `magic-proxy-config` checkout lives elsewhere). It prints how many host rules it checked and how many it skipped, so an "OK" that checked nothing is visible:
 
 ```bash
 make check-routing CONF_DIR=../magic-proxy-config/environments/prod/conf.d
 ```
 
 ```bash
-make lint     # fast syntax check, no build
+make lint     # fast syntax check and checker tests, no build
 make build    # podman build the image
 make test     # build, run, verify startup, tear down
 ```

@@ -26,3 +26,5 @@ claude-resume.txt
 .claude/
 
 magic-proxy-ubi.tgz
+
+__pycache__/

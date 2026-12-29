@@ -24,13 +24,13 @@ dangling-but-syntactically-valid ACL orderings.
    `be-octocam.cfg` defined `access-backend`/`acme-access` but never
    enforced them, unlike its 6 sibling files using the same pattern.
 
-Only single-ACL `use_backend ... if <acl>` / single-condition `http-request
-... if <acl>` forms are analyzed; anything more complex (multi-ACL `and`/
-`or`, `unless`) is intentionally left unflagged rather than risk a wrong
-inference -- see MATCHABLE_METHODS and the parsing functions below.
+Rules with one condition are analyzed, either a named ACL or an inline
+`{ ... }`. Anything more complex (several ACLs, `unless`) is left unflagged
+rather than risk a wrong inference; the summary says how many rules were
+skipped, so an "OK" that checked nothing is visible.
 
 Usage:
-    check-conf-routing.py --conf-dir prod/conf.d
+    check-conf-routing.py --conf-dir ../magic-proxy-config/environments/prod/conf.d
     check-conf-routing.py --conf-dir ubi10/conf.d   # tracked demo, CI smoke test
 
 Exit status: 0 if clean, 1 if findings were reported, 2 on a usage/parse error.
@@ -42,19 +42,21 @@ import re
 import sys
 from collections import defaultdict
 
-BLOCK_RE = re.compile(r"^\s*(?P<kind>frontend|backend)\s+(?P<name>\S+)\s*$")
-ACL_HOST_RE = re.compile(
-    r"^\s*acl\s+(?P<name>\S+)\s+(?P<subject>var\(txn\.txnhost\)|req\.ssl_sni|hdr\(host\))"
-    r"\s+-m\s+(?P<method>beg|end|sub|str)\s+(?:-i\s+)?(?P<pattern>\S+)\s*$"
+BLOCK_RE = re.compile(r"^\s*(?P<kind>frontend|backend|listen)\s+(?P<name>[^\s#]+)(?:\s+from\s+\S+)?\s*(?:#.*)?$")
+# Any other section ends the current block.
+SECTION_RE = re.compile(r"^(?:global|defaults|userlist|peers|resolvers|cache|program|ring|mailers|crt-store)\b")
+HOST_CRITERION = (
+    r"(?P<subject>var\(txn\.txnhost\)|req\.ssl_sni|(?:req\.)?hdr\(host\)(?:,[\w,()]+)?)"
+    r"\s+(?:-i\s+)?-m\s+(?P<method>beg|end|sub|str)\s+(?:-i\s+)?(?P<patterns>\S.*?)"
 )
+ACL_HOST_RE = re.compile(r"^\s*acl\s+(?P<name>\S+)\s+" + HOST_CRITERION + r"\s*$")
+INLINE_HOST_RE = re.compile(r"^\{\s+" + HOST_CRITERION + r"\s+\}$")
 ACL_HTTP_AUTH_RE = re.compile(r"^\s*acl\s+(?P<name>\S+)\s+http_auth\((?P<userlist>\S+)\)\s*$")
-USE_BACKEND_RE = re.compile(r"^\s*use_backend\s+(?P<backend>\S+)\s+if\s+(?P<acl>\S+)\s*$")
+USE_BACKEND_RE = re.compile(r"^\s*use_backend\s+(?P<backend>\S+)\s+(?P<word>if|unless)\s+(?P<cond>\S.*?)\s*$")
 HTTP_REQUEST_AUTH_RE = re.compile(r"^\s*http-request\s+(?:auth|deny|tarpit)\b.*?\b(?:if|unless)\s+(?P<cond>.+?)\s*$")
 
-# Only methods where "does pattern A's match set contain pattern B's match
-# set" has a cheap, unambiguous answer. `reg` is skipped on purpose -- two
-# regexes' relative specificity isn't decidable by string comparison.
-MATCHABLE_METHODS = {"beg", "end", "sub", "str"}
+# `reg` isn't parsed on purpose: two regexes' relative specificity isn't
+# decidable by string comparison.
 
 
 def load_merged_lines(conf_dirs):
@@ -80,26 +82,25 @@ def split_blocks(lines):
             current = {"kind": m.group("kind"), "name": m.group("name"), "lines": []}
             blocks.append(current)
             continue
+        if SECTION_RE.match(text):
+            current = None
         if current is not None:
             current["lines"].append((text, path, lineno))
     return blocks
 
 
-def shadows(method, pattern_earlier, pattern_later):
-    """True if pattern_earlier's match set contains pattern_later's, i.e. an
-    earlier `use_backend ... if` rule using pattern_earlier would already
-    have claimed every request pattern_later was meant to catch."""
+def shadows(method_earlier, pattern_earlier, method_later, pattern_later):
+    """True if everything the later criterion matches is also matched by the
+    earlier one, i.e. the earlier rule already claims all its requests."""
     pe, pl = pattern_earlier.lower(), pattern_later.lower()
-    if pe == pl:
-        return True
-    if method == "beg":
-        return pl.startswith(pe)
-    if method == "end":
-        return pl.endswith(pe)
-    if method == "sub":
+    if method_earlier == "str":
+        return method_later == "str" and pe == pl
+    if method_earlier == "sub":
         return pe in pl
-    if method == "str":
-        return False  # exact-match only shadows an identical pattern, handled above
+    if method_earlier == "beg":
+        return method_later in ("beg", "str") and pl.startswith(pe)
+    if method_earlier == "end":
+        return method_later in ("end", "str") and pl.endswith(pe)
     return False
 
 
@@ -108,11 +109,16 @@ def analyze_block(block):
     http_auth_acls = {}  # acl name -> (userlist, file, lineno)
     use_backend_order = []  # [(acl_name, backend, file, lineno)] in file order
     auth_referenced = set()
+    skipped = 0
+
+    def add_host_criterion(name, m, path, lineno):
+        for pattern in m.group("patterns").split():
+            acls[name].append((m.group("subject"), m.group("method"), pattern, path, lineno))
 
     for text, path, lineno in block["lines"]:
         m = ACL_HOST_RE.match(text)
         if m:
-            acls[m.group("name")].append((m.group("subject"), m.group("method"), m.group("pattern"), path, lineno))
+            add_host_criterion(m.group("name"), m, path, lineno)
             continue
         m = ACL_HTTP_AUTH_RE.match(text)
         if m:
@@ -120,7 +126,17 @@ def analyze_block(block):
             continue
         m = USE_BACKEND_RE.match(text)
         if m:
-            use_backend_order.append((m.group("acl"), m.group("backend"), path, lineno))
+            cond = m.group("cond")
+            inline = INLINE_HOST_RE.match(cond)
+            if m.group("word") == "if" and inline:
+                name = f"inline rule at line {lineno}"
+                add_host_criterion(name, inline, path, lineno)
+            elif m.group("word") == "if" and re.fullmatch(r"[^\s{}!]+", cond):
+                name = cond
+            else:
+                skipped += 1
+                continue
+            use_backend_order.append((name, m.group("backend"), path, lineno))
             continue
         m = HTTP_REQUEST_AUTH_RE.match(text)
         if m:
@@ -133,13 +149,11 @@ def analyze_block(block):
             if acl_a == acl_b or be_a == be_b:
                 continue
             for subj_a, m_a, pat_a, fla, lla in acls.get(acl_a, []):
-                if m_a not in MATCHABLE_METHODS:
-                    continue
                 for subj_b, m_b, pat_b, flb, llb in acls.get(acl_b, []):
-                    if subj_a != subj_b or m_a != m_b:
+                    if subj_a != subj_b:
                         continue
-                    if shadows(m_a, pat_a, pat_b):
-                        dup = pat_a.lower() == pat_b.lower()
+                    if shadows(m_a, pat_a, m_b, pat_b):
+                        dup = m_a == m_b and pat_a.lower() == pat_b.lower()
                         shadow_findings.append({
                             "dup": dup,
                             "frontend": block["name"],
@@ -158,7 +172,9 @@ def analyze_block(block):
                 "loc": f"{path}:{lineno}",
             })
 
-    return shadow_findings, auth_gap_findings
+    checked = sum(1 for name, *_ in use_backend_order if name in acls)
+    skipped += len(use_backend_order) - checked
+    return shadow_findings, auth_gap_findings, checked, skipped
 
 
 def main():
@@ -176,8 +192,11 @@ def main():
     blocks = split_blocks(lines)
 
     all_shadow, all_auth_gap = [], []
+    checked = skipped = 0
     for block in blocks:
-        shadow_findings, auth_gap_findings = analyze_block(block)
+        shadow_findings, auth_gap_findings, n_checked, n_skipped = analyze_block(block)
+        checked += n_checked
+        skipped += n_skipped
         all_shadow.extend(shadow_findings)
         all_auth_gap.extend(auth_gap_findings)
 
@@ -204,12 +223,13 @@ def main():
                   f"by an http-request auth/deny/tarpit line -- this gate has no effect")
         print()
 
+    print(f"Read {len(blocks)} block(s): {checked} host rule(s) checked, {skipped} other rule(s) skipped.")
     total = len(all_shadow) + len(all_auth_gap)
     if total == 0:
-        print(f"OK: {len(blocks)} frontend/backend block(s) checked, no shadowing or auth gaps found.")
+        print("OK: no shadowing or auth gaps found.")
         return 0
 
-    print(f"Checked {len(blocks)} block(s): {len(all_shadow)} shadow/dead-criterion finding(s), "
+    print(f"Found {len(all_shadow)} shadow/dead-criterion finding(s), "
           f"{len(all_auth_gap)} auth-gap finding(s).")
     return 1
 
