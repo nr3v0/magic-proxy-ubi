@@ -206,7 +206,10 @@ The actual recovery-path fix (a cached fallback image) is still open.
 
 ### 9. No automated regression test for routing correctness
 
-- [ ] **Open** (partially covered — see below)
+- [x] **Done** (2026-12-29), in `magic-proxy-config`: `make check` compares
+      where every request goes with a recorded list, and `make verify` does the
+      same on the live proxy by matching requests to its log. A hand-written
+      file says what the internet may reach. `make deploy` runs both.
 
 Every config change has so far been validated with `haproxy -c` (syntax
 only) plus hand-chosen spot-checks. `tools/check-conf-routing.py` (added
@@ -214,15 +217,15 @@ for design flaw #1) catches ACL-shadowing and missing-auth-enforcement
 *statically*, but nothing exercises "does hostname X actually reach backend
 Y" end-to-end against a live or test instance.
 
-**Update (2026-12-29):** `make compare` in `magic-proxy-config` sends the same
-requests through the old and new config and lists routing differences before a
-deploy. Checking the live sites after a deploy is still done by hand.
-
 **Proposed solution:** a lightweight smoke-test script enumerating known
 hostname→expected-backend mappings and curling each through a running
 instance (or checking the Data Plane API's/stats page's per-backend hit
 counts) after every deploy, so a routing regression is caught automatically
 rather than by chance.
+
+*The proposal alone wasn't enough:* a status code doesn't show which backend
+answered, a list built from the config repeats the config's mistakes, and nothing
+checked what must be refused.
 
 ### 10. Stats-auth password is plaintext, inconsistent with hashed `RevowebUsers`
 
