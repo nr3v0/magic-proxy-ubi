@@ -26,7 +26,9 @@ package.
 
 ## In progress
 
-Nothing in this repo.
+Unreleased on `main` once merged: the ACME agent retries certificate pushes that
+failed (`redeploy_missing_certs()`, `make test-certs`). Next: release v0.8.4 and
+deploy it.
 
 ## Waiting on owner
 
