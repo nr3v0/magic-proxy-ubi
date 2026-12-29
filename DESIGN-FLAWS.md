@@ -155,7 +155,11 @@ manually diffs/pushes at the time. A bad push has no `git revert`.
 
 ### 6. Deployment is a bespoke `cat | ssh` pipe with manual checksum diffing
 
-- [ ] **Open**
+- [x] **Done** (2026-12-29), in `magic-proxy-config`: `make deploy` checks for
+      drift, deploys and verifies; `make rollback` goes back without needing
+      GitHub. A config HAProxy refuses never stays live. `make nas-update-image`
+      tests the live config on the new image first, and starts the old image
+      again if the new one isn't healthy.
 
 It works, and careful checksum-diff discipline has caught nothing
 unexpected so far, but it's entirely manual, undocumented outside whoever
@@ -171,6 +175,9 @@ command, and is self-documenting for whoever runs this next.
 *The manual steps themselves are now at least written down* — see
 the gitignored deploy-notes file (real topology, not in this repo) for the actual
 pull/stop/rm/run sequence used today. That's documentation, not the fix.
+
+*The proposal alone wasn't enough:* one command still left half-finished deploys,
+a refused reload that looked like success, and no quick way back.
 
 ### 7. Circular registry dependency + credential fragility
 
