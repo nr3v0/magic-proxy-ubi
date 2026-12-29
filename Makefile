@@ -4,7 +4,7 @@
 help:
 	@echo "Targets:"
 	@echo "  build               build the image, tagged :latest and :v\$$(VERSION)"
-	@echo "  lint                shell syntax check + routing linter on the demo conf.d"
+	@echo "  lint                shell syntax check, checker tests, routing linter on the demo conf.d"
 	@echo "  test                build, boot a throwaway container, confirm it starts"
 	@echo "  clean               remove test artefacts"
 	@echo "  check-acme-domains  ACME domains file vs. TLS frontend ACL drift (ACME_DOMAINS_FILE=)"
@@ -46,6 +46,8 @@ lint:
 	@echo "Linting shell scripts..."
 	@for f in ubi10/scripts/*.sh; do echo "  $$f"; sh -n "$$f" || exit 1; done
 	@echo "Shell syntax check passed."
+	@echo "Testing the config checkers..."
+	python3 -B tools/test_checkers.py
 	@echo "Checking demo conf.d for ACL shadowing / auth gaps..."
 	python3 tools/check-conf-routing.py --conf-dir ubi10/conf.d
 
@@ -85,7 +87,7 @@ clean:
 # domains file lives in the separate, private magic-proxy-config repo
 # (see CLAUDE.md), so there's no sane default here.
 #   make check-acme-domains ACME_DOMAINS_FILE=../magic-proxy-config/environments/prod/revoweb_domains.txt
-FRONTEND ?= ../magic-proxy-config/environments/prod/conf.d/11-fe-https-term.cfg
+FRONTEND ?= ../magic-proxy-config/environments/prod/conf.d/zz-generated.cfg
 check-acme-domains:
 	@if [ -z "$(ACME_DOMAINS_FILE)" ]; then \
 		echo "Usage: make check-acme-domains ACME_DOMAINS_FILE=path/to/domains.txt [FRONTEND=path/to/fe.cfg]"; \

@@ -13,9 +13,11 @@ box when it's actually resolved (not just worked around).
 
 ## 1. ACL-ordering fragility is a whole bug class, not a one-off
 
-- [ ] **Open** (two concrete instances fixed in config on 2026-10-29; a CI
-      lint now catches recurrences — see below — but the underlying design
-      is unchanged)
+- [x] **Done** (2026-12-29): `magic-proxy-config` generates its routing
+      from data files. Hosts match exactly and clusters match a domain plus
+      names below it. The generator rejects duplicates and overlaps, so rule
+      order no longer matters. The text below describes the old hand-written
+      config.
 
 `11-fe-https-term.cfg` routes ~50 apps through sequential
 `acl ... -m beg/sub/end` + `use_backend ... if` chains where correctness
@@ -79,9 +81,10 @@ decided.
 
 ## 3. Timeout/health-check values are copy-pasted per-backend, not categorized
 
-- [ ] **Open** (every concrete instance found so far has been fixed
-      one-by-one; no profile/template system exists yet, so the same bug
-      shape can still recur in the next ported app)
+- [x] **Done** (2026-12-29): generated backends inherit from three named
+      `defaults` profiles (`web`, `long`, `tcp-long`) and share default
+      health-check intervals. A few hand-written special cases still set
+      their own.
 
 The same "30s timeout kills long transfers" bug was fixed three separate
 times in one session (OpenShift control plane, then Quay large-layer
@@ -100,7 +103,10 @@ number.
 
 ## 4. The pfSense port is a flat, hand-maintained namespace with no generation step
 
-- [ ] **Open**
+- [x] **Done** (2026-12-29): `apps.yaml` and `clusters.yaml` in
+      `magic-proxy-config` are the source; `make generate` there writes the
+      config, and `make compare` lists every routing change. Auth is one
+      setting per app. About ten special-case files remain hand-written.
 
 ~50 `be-*.cfg` files, each hand-written, is why `be-octocam.cfg` could
 define an auth ACL and simply forget the enforcement line while 7
@@ -207,6 +213,10 @@ only) plus hand-chosen spot-checks. `tools/check-conf-routing.py` (added
 for design flaw #1) catches ACL-shadowing and missing-auth-enforcement
 *statically*, but nothing exercises "does hostname X actually reach backend
 Y" end-to-end against a live or test instance.
+
+**Update (2026-12-29):** `make compare` in `magic-proxy-config` sends the same
+requests through the old and new config and lists routing differences before a
+deploy. Checking the live sites after a deploy is still done by hand.
 
 **Proposed solution:** a lightweight smoke-test script enumerating known
 hostname→expected-backend mappings and curling each through a running
