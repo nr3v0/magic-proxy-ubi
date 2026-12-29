@@ -12,23 +12,18 @@ package.
 
 ## Current state (2026-12-29)
 
-- `main` at the merge of PR #5. Released v0.8.3 (`:v0.8.3` and `:latest`,
-  same digest) to `quay.openshift.works/nrevo/magic-proxy-ubi`; git tags
-  `v0.7.0`–`v0.8.3` pushed. The production host runs v0.8.3, deployed
-  with `make nas-update-image` (its first full stop/run, healthy in 11s).
-- Merged this session: HA cert-sync (PR #2, `HA_ENABLED`, off by default),
-  `make nas-update-image` + `make help` (PR #3), this file (PR #4), and
-  the v0.8.3 release (PR #5, a rebuild with no source changes).
-
+- Released v0.8.4 (`:v0.8.4` and `:latest`, same digest) to
+  `quay.openshift.works/nrevo/magic-proxy-ubi`: the ACME agent retries
+  certificate pushes that failed (PR #10), HAProxy 3.3.21, awslc-libs 3.6.0 and
+  UBI updates. Which version the production host runs is recorded in
+  `magic-proxy-config`'s `HANDOFF.md`.
 - The real config is now generated in `magic-proxy-config`. The two checkers in
   `tools/` were updated to read it. Before that, `check-routing` reported OK
   after skipping most of the generated file.
 
 ## In progress
 
-Unreleased on `main` once merged: the ACME agent retries certificate pushes that
-failed (`redeploy_missing_certs()`, `make test-certs`). Next: release v0.8.4 and
-deploy it.
+Nothing in this repo.
 
 ## Waiting on owner
 
