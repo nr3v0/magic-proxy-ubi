@@ -258,6 +258,14 @@ issue_or_renew() {
     # already present before this container started) only the ones that
     # are due, and reruns each one's own stored reloadcmd.
     "$ACME_SH" --cron || log "renewal cycle returned non-zero (will retry)"
+
+    # A push that failed when its certificate was issued is never retried by
+    # acme.sh, so check that HAProxy really has each one.
+    set --
+    for group in $domains_list; do
+        set -- "$@" "${group%%,*}"
+    done
+    redeploy_missing_certs "$DEPLOY_HOOK" "$@"
 }
 
 # ----------------------------------------------------------------------

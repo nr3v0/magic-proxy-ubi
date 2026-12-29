@@ -90,3 +90,60 @@ ha_publish_pem() {
     echo "[dataplane-lib] WARNING: failed to publish $cert_name to HA_CERT_SYNC_DIR" >&2
     return 1
 }
+
+# cert_fingerprint <pem_path>
+# SHA-256 fingerprint of the first certificate in a PEM (the leaf).
+cert_fingerprint() {
+    openssl x509 -noout -fingerprint -sha256 -in "$1" 2>/dev/null
+}
+
+# redeploy_missing_certs <deploy_hook> <domain>...
+# Run the deploy hook again for every issued certificate HAProxy doesn't have.
+# acme.sh runs the hook only when it issues or renews, so if that one push
+# fails, HAProxy goes without the certificate until the next renewal, up to two
+# months later. Compares fingerprints, not file names: the Data Plane API
+# renames files (dots become underscores). Best effort, always returns 0.
+redeploy_missing_certs() {
+    local hook="$1"
+    local cert_dir="${HAPROXY_CERT_DIR:-/etc/haproxy/certs}"
+    local home="${LE_CONFIG_HOME:-/etc/haproxy/acme}"
+    local live domain dir candidate print waited code
+    shift
+
+    if [ ! -r "$cert_dir" ] || [ ! -x "$cert_dir" ]; then
+        echo "[dataplane-lib] WARNING: can't read $cert_dir, not checking for missing certs" >&2
+        return 0
+    fi
+    # Subshell: the caller may run with noglob, which must stay as it was.
+    live=$(set +f; for f in "$cert_dir"/*; do cert_fingerprint "$f" || true; done)
+
+    waited=0
+    for domain in "$@"; do
+        dir=""
+        for candidate in "$home/${domain}_ecc" "$home/$domain"; do
+            if [ -s "$candidate/fullchain.cer" ] && [ -s "$candidate/$domain.key" ]; then
+                dir="$candidate"
+                break
+            fi
+        done
+        [ -n "$dir" ] || continue
+        print=$(cert_fingerprint "$dir/fullchain.cer") || continue
+        case "$live" in *"$print"*) continue ;; esac
+        # An expired certificate is no better than none; renewal deals with it.
+        openssl x509 -noout -checkend 0 -in "$dir/fullchain.cer" >/dev/null 2>&1 || continue
+
+        # The first check runs while the Data Plane API is still starting. Any
+        # HTTP answer, even 401, means it's up.
+        while [ "$waited" -lt 30 ]; do
+            code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "${DATAPLANE_URL:-http://127.0.0.1:5555}/v3/info" 2>/dev/null) || code=000
+            [ "$code" = 000 ] || break
+            waited=$((waited + 1))
+            sleep 1
+        done
+
+        echo "[dataplane-lib] $domain was issued but HAProxy doesn't have it; deploying it again"
+        Le_Domain="$domain" CERT_FULLCHAIN_PATH="$dir/fullchain.cer" CERT_KEY_PATH="$dir/$domain.key" "$hook" \
+            || echo "[dataplane-lib] ERROR: deploying $domain failed; will retry next cycle" >&2
+    done
+    return 0
+}
