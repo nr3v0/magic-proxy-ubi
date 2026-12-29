@@ -30,7 +30,7 @@ Nothing in this repo.
 
 ## Waiting on owner
 
-- Merge the PR from `fix/checkers-generated-config`.
+Nothing.
 
 ## Vulnerability scan
 
@@ -52,7 +52,7 @@ None recorded.
   gitignored `nas.env` and run scripts from `magic-proxy-config`.
 - PRs are merged with merge commits so release tags stay on `main`.
 - `make` with no target still builds (`.DEFAULT_GOAL := build`).
-- Open design problems are tracked in `DESIGN-FLAWS.md` (2, 6, 7, 9, 11).
+- Open design problems are tracked in `DESIGN-FLAWS.md` (2, 6, 7, 11).
 
 ## Reviews
 
