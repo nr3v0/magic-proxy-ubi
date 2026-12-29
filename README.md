@@ -154,7 +154,7 @@ The Data Plane API is configured via `/etc/haproxy/dataplaneapi.yaml` (mounted i
 | `dataplaneapi.host` / `dataplaneapi.port` | Where the API binds (default `0.0.0.0:5555`). |
 | `dataplaneapi.userlist.userlist` | Name of the `userlist` (defined in `haproxy.cfg`) used for basic auth — currently `dataplaneapi`. |
 | `dataplaneapi.resources.ssl_certs_dir` | Directory where the deploy hook writes PEM files (must match the `ssl crt` directive in the frontend). |
-| `haproxy.reload.reload_cmd` / `haproxy.reload.restart_cmd` | Commands executed after a successful certificate push (set to `/usr/local/bin/haproxy-reload.sh` for a hitless reload). |
+| `haproxy.reload.reload_cmd` / `haproxy.reload.restart_cmd` | Commands executed after a successful certificate push (set to `/usr/local/bin/haproxy-reload.sh` for a hitless reload). It fails if HAProxy keeps the old config, waiting up to `HAPROXY_RELOAD_TIMEOUT` seconds (default 20) for the new one; this needs the stats page on `127.0.0.1:8404`. |
 
 ---  
 

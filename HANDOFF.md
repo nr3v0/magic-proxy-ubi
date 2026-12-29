@@ -23,7 +23,11 @@ package.
 
 ## In progress
 
-Nothing in this repo.
+`haproxy-reload.sh` now reports failure when HAProxy keeps the old config, so a
+certificate push that didn't take effect is logged as an error
+(`make test-reload`). Merged or not, it needs an image release to take effect.
+Known limit: the pushed file stays in the certificate folder, so
+`redeploy_missing_certs()` doesn't push it again; the next good reload loads it.
 
 ## Waiting on owner
 
