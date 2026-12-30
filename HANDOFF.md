@@ -12,22 +12,20 @@ package.
 
 ## Current state (2026-12-29)
 
-- Released v0.8.4 (`:v0.8.4` and `:latest`, same digest) to
-  `quay.openshift.works/nrevo/magic-proxy-ubi`: the ACME agent retries
-  certificate pushes that failed (PR #10), HAProxy 3.3.21, awslc-libs 3.6.0 and
-  UBI updates. Which version the production host runs is recorded in
-  `magic-proxy-config`'s `HANDOFF.md`.
+- Released v0.8.5 (`:v0.8.5` and `:latest`, same digest) to
+  `quay.openshift.works/nrevo/magic-proxy-ubi`: `haproxy-reload.sh` reports
+  failure when HAProxy keeps the old config (PR #13). Which version the
+  production host runs is recorded in `magic-proxy-config`'s `HANDOFF.md`.
+- Known limit: after a refused reload the pushed certificate file stays in the
+  certificate folder, so `redeploy_missing_certs()` doesn't push it again; the
+  next good reload loads it.
 - The real config is now generated in `magic-proxy-config`. The two checkers in
   `tools/` were updated to read it. Before that, `check-routing` reported OK
   after skipping most of the generated file.
 
 ## In progress
 
-`haproxy-reload.sh` now reports failure when HAProxy keeps the old config, so a
-certificate push that didn't take effect is logged as an error
-(`make test-reload`). Merged or not, it needs an image release to take effect.
-Known limit: the pushed file stays in the certificate folder, so
-`redeploy_missing_certs()` doesn't push it again; the next good reload loads it.
+Nothing in this repo.
 
 ## Waiting on owner
 
