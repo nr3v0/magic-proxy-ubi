@@ -1,4 +1,4 @@
-.PHONY: help build lint test test-certs clean check-acme-domains check-routing release nas-update-image
+.PHONY: help build lint test test-certs test-reload clean check-acme-domains check-routing release nas-update-image
 .DEFAULT_GOAL := build
 
 help:
@@ -7,6 +7,7 @@ help:
 	@echo "  lint                shell syntax check, checker tests, routing linter on the demo conf.d"
 	@echo "  test                build, boot a throwaway container, confirm it starts"
 	@echo "  test-certs          confirm the ACME agent deploys certificates HAProxy is missing"
+	@echo "  test-reload         confirm a reload HAProxy refuses is reported as failed"
 	@echo "  clean               remove test artefacts"
 	@echo "  check-acme-domains  ACME domains file vs. TLS frontend ACL drift (ACME_DOMAINS_FILE=)"
 	@echo "  check-routing       ACL shadowing / auth-gap linter (CONF_DIR=)"
@@ -78,11 +79,15 @@ test: build
 	@podman rm -f haproxy-test >/dev/null 2>&1 || true
 	@$(MAKE) clean
 	@$(MAKE) --no-print-directory test-certs
+	@$(MAKE) --no-print-directory test-reload
 	@echo "Test completed."
 
 # Offline: runs the real agent and Data Plane API on the image already built.
 test-certs:
 	tools/test-cert-redeploy.sh $(IMAGE)
+
+test-reload:
+	tools/test-reload.sh $(IMAGE)
 
 # Clean up test artefacts
 clean:
